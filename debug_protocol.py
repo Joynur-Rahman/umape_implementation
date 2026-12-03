@@ -9,7 +9,7 @@ try:
     ta.register_rsu("rsu_001")
     print("RSU registered")
     
-    ta.register_uav("uav_001", "rsu_001")
+    uav_reg = ta.register_uav("uav_001", "rsu_001")
     print("UAV registered")
     
     vehicle_reg = ta.register_vehicle("vehicle_001", "password")
@@ -21,9 +21,13 @@ try:
     uav = UAV("uav_001", ta.registered_uavs["uav_001"])
     print("UAV instance created")
     
-    rsu = RSU("rsu_001", ta.registered_rsus["rsu_001"])
+    # Create RSU and register the UAV with it for verification
+    rsu = RSU("rsu_001", ta.registered_rsus["rsu_001"], registered_uavs={})
     rsu.set_shared_b(ta.registered_uavs["uav_001"]["b"])
-    print("RSU instance created")
+    
+    # Register UAV with RSU for A2 verification (Phase 2 fix)
+    rsu.register_uav(ta.registered_uavs["uav_001"]["UID_k"], ta.registered_uavs["uav_001"]["A2"])
+    print("RSU instance created and UAV registered with it")
     
     orchestrator = ProtocolOrchestrator()
     result = orchestrator.orchestrate(vehicle, uav, rsu, ta, "uav_001", "rsu_001")

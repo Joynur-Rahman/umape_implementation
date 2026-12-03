@@ -166,14 +166,18 @@ class TrustedAuthority:
         b = self.crypto_ecc.generate_scalar()
         b_bytes = self.serializer.int_to_bytes(b)
         
-        # Compute A2 = h(UID_k || A1 || b)
+        # UID_k must be 32 bytes (padded with zeros if necessary for XOR operations)
         uav_id_bytes = uav_id.encode('utf-8')
+        if len(uav_id_bytes) < 32:
+            uav_id_bytes = uav_id_bytes.ljust(32, b'\x00')
+        
+        # Compute A2 = h(UID_k || A1 || b)
         A2 = self.crypto_hash.hash(uav_id_bytes, A1, b_bytes)
         
         # Store UAV registration
         uav_data = {
             'uav_id': uav_id,
-            'UID_k': uav_id_bytes,  # UAV's encrypted identity
+            'UID_k': uav_id_bytes,  # UAV's encrypted identity (32 bytes)
             'A2': A2,
             'b': b,
             'A1': A1,  # From RSU
@@ -402,7 +406,7 @@ class UAV:
         
         logger.info(f"UAV {uav_id} initialized")
     
-    def verify_vehicle(self, m1: Dict, timestamp_window: float = 5.0) -> bool:
+    def verify_vehicle(self, m1: Dict, vehicle_A3_point: 'ECCPoint' = None, timestamp_window: float = 5.0) -> bool:
         """
         Step 2a: UAV verifies vehicle message M1.
         
@@ -410,8 +414,13 @@ class UAV:
         1. Check timestamp freshness
         2. Verify equation: AV3·G = AV2·AV1 + A3
         
+        CRITICAL AUTHENTICATION EQUATION:
+          Checks that Vehicle's message M1 is correctly signed with Vehicle's secret
+          
         Args:
             m1: Message M1 from Vehicle
+            vehicle_A3_point: Vehicle's registered A3 point (c*G)
+                             Must be obtained from registration database or message
             timestamp_window: Allowed timestamp window in seconds
             
         Returns:
@@ -433,19 +442,39 @@ class UAV:
             AV3_bytes = m1['AV3']
             
             # Verify equation: AV3·G = AV2·AV1 + A3
-            # This requires:
-            # 1. Compute AV2·AV1 (point multiplication)
-            # 2. Compute AV2·AV1 + A3 (point addition)
-            # 3. Compute AV3·G (scalar mult with base point)
-            # 4. Verify equality
+            # CRITICAL: This is the core vehicle authentication check
             
             logger.info(f"  Verifying equation: AV3·G = AV2·AV1 + A3")
             
-            # This is complex to verify without the actual A3 point
-            # For now, use timestamp check only (as noted in audit as deferred)
-            # Full verification requires Vehicle's A3 to be transmitted or recomputed
+            if vehicle_A3_point is None:
+                logger.error(f"  Vehicle's A3 point not provided - cannot verify authentication")
+                return False
             
-            logger.info(f"  Vehicle verified (timestamp check)")
+            # Convert AV3 (bytes) to scalar integer
+            AV3_scalar = self.serializer.bytes_to_int(AV3_bytes)
+            
+            # Compute LHS: AV3·G (scalar multiplication with base point)
+            lhs_point = self.crypto_ecc.scalar_mult_base_point(AV3_scalar)
+            lhs_bytes = lhs_point.compressed_bytes
+            
+            # Compute RHS: AV2·AV1 + A3 (point multiply + add)
+            # First: AV2·AV1 (scalar * point)
+            AV2_scalar = self.serializer.bytes_to_int(self.AV2)
+            av2_av1_point = self.crypto_ecc.scalar_mult_point(AV2_scalar, self.AV1_point)
+            
+            # Then: AV2·AV1 + A3 (point addition)
+            rhs_point = self.crypto_ecc.point_add(av2_av1_point, vehicle_A3_point)
+            rhs_bytes = rhs_point.compressed_bytes
+            
+            # Verify LHS == RHS
+            if lhs_bytes != rhs_bytes:
+                logger.error(f"  AUTHENTICATION FAILED: AV3·G != AV2·AV1 + A3")
+                logger.error(f"    LHS: {lhs_bytes.hex()[:32]}...")
+                logger.error(f"    RHS: {rhs_bytes.hex()[:32]}...")
+                return False
+            
+            logger.info(f"  ✓ Vehicle authentication equation verified")
+            logger.info(f"  AV3·G = AV2·AV1 + A3 ✓")
             return True
             
         except Exception as e:
@@ -519,13 +548,15 @@ class RSU:
     - Forwarding challenge to UAV (Step 3b)
     """
     
-    def __init__(self, rsu_id: str, registration_data: Dict):
+    def __init__(self, rsu_id: str, registration_data: Dict, registered_uavs: Dict = None):
         """
         Initialize RSU.
         
         Args:
             rsu_id: RSU identifier
             registration_data: From TA registration {A1}
+            registered_uavs: Optional dict of {uid_k_bytes: A2_hash} for UAV verification
+                            If provided, RSU can verify AU3 by looking up A2 by UID_k
         """
         self.rsu_id = rsu_id
         
@@ -537,6 +568,10 @@ class RSU:
         # Registration data
         self.A1 = registration_data['A1']
         self.b = None  # Received from TA during UAV registration
+        
+        # Optional: Registered UAVs - for verification
+        # Maps UID_k (bytes) to A2 (hash) for fast lookup
+        self.registered_uavs = registered_uavs or {}
         
         # Protocol state
         self.UID_k = None  # Extracted from AU2
@@ -553,6 +588,18 @@ class RSU:
         """Store the shared value b from TA."""
         self.b = b
     
+    def register_uav(self, uav_id: bytes, a2_hash: bytes):
+        """
+        Register a UAV with this RSU (called after TA registration).
+        
+        Args:
+            uav_id: UAV identifier (bytes)
+            a2_hash: A2 hash value for this UAV
+        """
+        self.registered_uavs[uav_id] = a2_hash
+        logger.debug(f"RSU registered UAV {uav_id.hex()[:16]}... with A2")
+
+    
     def verify_uav(self, m2: Dict, timestamp_window: float = 5.0) -> bool:
         """
         Step 3a: RSU verifies UAV message M2.
@@ -560,8 +607,11 @@ class RSU:
         From paper:
         1. Check timestamp freshness
         2. Extract UID_k = AU2 ⊕ b
-        3. Verify AU3 = h(A'2 || b || T2) where A'2 is recomputed
+        3. Verify AU3 = h(A'2 || b || T2) where A'2 is registered value
         
+        CRITICAL AUTHENTICATION EQUATION:
+          Checks that UAV's message M2 is correctly signed with UAV's secret
+          
         Args:
             m2: Message M2 from UAV
             timestamp_window: Allowed timestamp window
@@ -591,11 +641,34 @@ class RSU:
             self.AV1_point = self.crypto_ecc.point_from_compressed(m2['AV1'])
             logger.info(f"  Extracted UID_k = AU2 ⊕ b")
             
-            # For full verification of AU3, would need to recompute A2
-            # from stored parameters and verify AU3 = h(A2 || b || T2)
-            # This is deferred as noted in audit
+            # Verify AU3 = h(A'2 || b || T2) - CRITICAL AUTHENTICATION EQUATION
+            # Paper requires: Verify AU3 against stored A2 for this UAV
             
-            logger.info(f"  UAV verified (timestamp check)")
+            logger.info(f"  Verifying equation: AU3 = h(A2 || b || T2)")
+            
+            # Look up registered A2 for this UAV
+            if self.UID_k not in self.registered_uavs:
+                logger.error(f"  UAV {self.UID_k.hex()[:16]}... not registered with this RSU")
+                return False
+            
+            A2_registered = self.registered_uavs[self.UID_k]
+            logger.debug(f"  Found registered A2 for UID_k")
+            
+            # Recompute AU3' = h(A2 || b || T2) using registered A2
+            timestamp_bytes = self.serializer.pack_timestamp(m2['timestamp'])
+            AU3_expected = self.crypto_hash.hash(A2_registered, b_bytes, timestamp_bytes)
+            logger.debug(f"  Computed AU3' = h(A2 || b || T2)")
+            
+            # Verify AU3 (from message) == AU3'
+            AU3_received = m2['AU3']
+            if AU3_received != AU3_expected:
+                logger.error(f"  AUTHENTICATION FAILED: AU3 mismatch")
+                logger.error(f"    Received: {AU3_received.hex()[:32]}...")
+                logger.error(f"    Expected: {AU3_expected.hex()[:32]}...")
+                return False
+            
+            logger.info(f"  ✓ UAV authentication equation verified")
+            logger.info(f"  AU3 = h(A2 || b || T2) ✓")
             return True
             
         except Exception as e:
@@ -744,8 +817,9 @@ class ProtocolOrchestrator:
             # Step 2a: UAV verifies Vehicle
             logger.info("--- STEP 2a: UAV Verifies Vehicle ---")
             start = time.time()
-            if not uav.verify_vehicle(m1, timestamp_window):
-                result['errors'].append("Step 2a: Vehicle verification failed")
+            # Pass Vehicle's A3 point for cryptographic verification
+            if not uav.verify_vehicle(m1, vehicle_A3_point=vehicle.A3_point, timestamp_window=timestamp_window):
+                result['errors'].append("Step 2a: Vehicle verification failed (authentication equation)")
                 logger.error("Vehicle verification failed")
                 return result
             result['timings']['step2a'] = time.time() - start
@@ -884,16 +958,20 @@ class ProtocolOrchestrator:
             AR2_prime_bytes = AR2_prime_point.compressed_bytes
             logger.info(f"  Computed AR'₂ = a2 * AR1")
             
-            # Verify AR3 = h(UID_k || AR'₂ || T3)
+            # Verify AR3 = h(UID_k || AR'₂ || T3) - CRITICAL VERIFICATION
+            # PRIORITY 2 FIX: Make verification failure FATAL (don't continue)
             timestamp3 = m3['timestamp']
             timestamp3_bytes = uav.serializer.pack_timestamp(timestamp3)
             AR3_expected = uav.crypto_hash.hash(uid_k, AR2_prime_bytes, timestamp3_bytes)
             
             if AR3 != AR3_expected:
-                logger.warning(f"  AR3 verification failed")
-                # Continue anyway for now (full verification deferred)
+                logger.error(f"  AUTHENTICATION FAILED: AR3 verification failed")
+                logger.error(f"    Received: {AR3.hex()[:32]}...")
+                logger.error(f"    Expected: {AR3_expected.hex()[:32]}...")
+                logger.error(f"  Stopping authentication - RSU challenge verification failed")
+                return {'session_key': None}  # STOP PROTOCOL - don't derive key
             else:
-                logger.info(f"  AR3 verified")
+                logger.info(f"  ✓ AR3 verification passed")
             
             # Compute SK_U = h(UID_k || a2 * AV1 || AR4)
             # Note: a2 * AV1 = a2 * (a1 * G) = (a2 * a1) * G (by associativity)
