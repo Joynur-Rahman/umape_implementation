@@ -1,0 +1,1203 @@
+================================================================================
+UMAPE PROTOCOL - PAPER EQUATIONS TO FUNCTION MAPPING
+================================================================================
+
+This document maps every protocol equation from the original UMAPE paper
+to the corresponding Python implementation functions, identifying where
+equations are correctly implemented, partially implemented, or missing.
+
+================================================================================
+SYSTEM SETUP PHASE
+================================================================================
+
+PAPER EQUATION 1: Setup Parameters
+-----------
+  Input: Security parameter k
+  Output: (q, G, h(·))
+  
+  Where:
+    q = order of generator G (NIST P-256: 2^256 - 0x14551231950b75fc4402da1732fc9bebf)
+    G = base point of NIST P-256
+    h(·) = SHA-256 hash function
+
+IMPLEMENTATION:
+  File: crypto_ecc.py
+  Function: UMAPEECCCrypto.__init__() [Line 60-67]
+  
+  Code:
+    self.order = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+    self._base_point_compressed = bytes.fromhex(
+        "026b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+    )
+  
+  Verification: ✓ CORRECT
+  - Order value matches NIST P-256 specification
+  - Base point G is correctly defined
+  - SHA-256 used throughout system
+
+---
+
+PAPER EQUATION 2: TA Key Generation
+-----------
+  s ← Z_q (randomly selected)
+  S = s · G
+  
+  Where:
+    s = Trusted Authority master secret key (scalar)
+    S = Trusted Authority public key (point)
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: TrustedAuthority.setup_phase() [Line 82-116]
+  
+  Code:
+    self.secret_key_s = self.crypto_ecc.generate_scalar()
+    self.public_key_S = self.crypto_ecc.scalar_mult_base_point(self.secret_key_s)
+  
+  Verification: ✓ CORRECT
+  - s generated via generate_scalar() ✓
+  - S = s * G computed via scalar_mult_base_point() ✓
+  - Both values stored correctly
+
+================================================================================
+RSU REGISTRATION PHASE
+================================================================================
+
+PAPER EQUATION 3: RSU Registration
+-----------
+  Input: RSU identifier RID_j
+  
+  Process:
+    a ← Z_q (TA generates random scalar)
+    A1 = h(s || RID_j || a)
+    
+  Output: {A1} to RSU, {A1, a} stored at TA
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: TrustedAuthority.register_rsu() [Line 119-168]
+  
+  Code:
+    a = self.crypto_ecc.generate_scalar()
+    A1 = self.crypto_hash.hash(
+        self.serializer.int_to_bytes(self.secret_key_s),
+        rsu_id_bytes,
+        a_bytes
+    )
+  
+  Verification: ✓ CORRECT
+  - a generated correctly ✓
+  - A1 = h(s || RID_j || a) ✓
+  - Proper data stored
+
+================================================================================
+UAV REGISTRATION PHASE
+================================================================================
+
+PAPER EQUATION 4: UAV Registration
+-----------
+  Input: UAV identifier UID_k
+  
+  Process:
+    b ← Z_q (TA generates random scalar)
+    A2 = h(UID_k || A1 || b)
+    
+  Output: {A2, b} to UAV, {b} to RSU
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: TrustedAuthority.register_uav() [Line 171-227]
+  
+  Code:
+    b = self.crypto_ecc.generate_scalar()
+    A2 = self.crypto_hash.hash(uav_id_bytes, A1, b_bytes)
+    self.registered_uavs[uav_id] = {
+        'UID_k': uav_id_bytes,
+        'A2': A2,
+        'b': b,
+        'A1': A1,
+    }
+  
+  Verification: ✓ CORRECT
+  - b generated correctly ✓
+  - A2 = h(UID_k || A1 || b) ✓
+  - Distribution to UAV and RSU ✓
+
+================================================================================
+VEHICLE REGISTRATION PHASE
+================================================================================
+
+PAPER EQUATION 5: Vehicle Registration
+-----------
+  Input: Vehicle identifier V_ID_i, password V_PW_i
+  
+  Process:
+    c ← Z_q (TA generates random scalar)
+    A3 = c · G (ECC point multiplication)
+    A4 = h(V_ID_i || V_PW_i || s)
+    
+  Output: {c, A4, A3} to Vehicle
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: TrustedAuthority.register_vehicle() [Line 230-290]
+  
+  Code:
+    c = self.crypto_ecc.generate_scalar()
+    A3_point = self.crypto_ecc.scalar_mult_base_point(c)
+    A4 = self.crypto_hash.hash(
+        vehicle_id_bytes,
+        password_bytes,
+        self.serializer.int_to_bytes(self.secret_key_s)
+    )
+  
+  Verification: ✓ CORRECT
+  - c generated correctly ✓
+  - A3 = c · G computed via scalar_mult_base_point() ✓
+  - A4 = h(V_ID_i || V_PW_i || s) ✓
+
+================================================================================
+AUTHENTICATION PROTOCOL - STEP 1 (VEHICLE INITIATES)
+================================================================================
+
+PAPER STEP 1: Vehicle Initiates Authentication
+-----------
+  
+  Preconditions:
+    Vehicle has: c, A4, A3 (from registration)
+    Vehicle knows: UID_k (of target UAV)
+    Vehicle generates: a1
+    Vehicle computes: AV1, AV2, AV3
+    Vehicle sends: M1 = {AV1, AV2, AV3, T1}
+
+PAPER EQUATION 6: a1 Generation
+-----------
+  a1 ← Z_q
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: Vehicle.initiate_authentication() [Line 265]
+  
+  Code:
+    self.a1 = self.crypto_ecc.generate_scalar()
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 7: AV1 Computation
+-----------
+  AV1 = a1 · G (ECC point multiplication)
+  
+  Result: 33-byte compressed point
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: Vehicle.initiate_authentication() [Line 268-269]
+  
+  Code:
+    self.AV1_point = self.crypto_ecc.scalar_mult_base_point(self.a1)
+    AV1_compressed = self.AV1_point.compressed_bytes
+  
+  Verification: ✓ CORRECT
+  - ECC point multiplication used ✓
+  - Compressed format (33 bytes) ✓
+
+---
+
+PAPER EQUATION 8: AV2 Computation
+-----------
+  AV2 = h(A4 || UID_k || T1)
+  
+  Inputs:
+    A4 = vehicle credential (32 bytes, from registration)
+    UID_k = target UAV identifier
+    T1 = timestamp (8 bytes packed)
+  
+  Output: 32-byte hash
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: Vehicle.initiate_authentication() [Line 272-274]
+  
+  Code:
+    timestamp_bytes = self.serializer.pack_timestamp(timestamp)
+    self.AV2 = self.crypto_hash.hash(self.A4, uav_id_bytes, timestamp_bytes)
+  
+  Verification: ✓ CORRECT
+  - Inputs concatenated in correct order ✓
+  - SHA-256 applied ✓
+  - 32-byte output ✓
+
+---
+
+PAPER EQUATION 9: AV3 Computation
+-----------
+  AV3 = AV2 · a1 + c (mod order)
+  
+  Where:
+    AV2 = hash output (interpreted as scalar mod order)
+    a1 = session random scalar (from Step 1)
+    c = vehicle credential (from registration)
+    order = group order of generator
+  
+  Output: 32-byte scalar
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: Vehicle.initiate_authentication() [Line 277-280]
+  
+  Code:
+    AV2_int = self.serializer.bytes_to_int(self.AV2)
+    AV3_int = (AV2_int * self.a1 + self.c) % self.crypto_ecc.order
+    self.AV3 = self.serializer.int_to_bytes(AV3_int)
+  
+  Verification: ✓ CORRECT
+  - AV2 converted to integer ✓
+  - Multiplication and addition performed ✓
+  - Modulo order applied ✓
+  - Result serialized to 32 bytes ✓
+
+---
+
+PAPER MESSAGE M1
+-----------
+  M1 = {AV1, AV2, AV3, T1}
+  
+  Sizes:
+    AV1: 33 bytes (compressed point)
+    AV2: 32 bytes (hash)
+    AV3: 32 bytes (scalar)
+    T1: 8 bytes (timestamp)
+    Total: 105 bytes
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: Vehicle.initiate_authentication() [Line 282-293]
+  
+  Code:
+    m1 = {
+        'AV1': AV1_compressed,  # 33 bytes
+        'AV2': self.AV2,        # 32 bytes
+        'AV3': self.AV3,        # 32 bytes
+        'timestamp': timestamp, # float, converted as 8 bytes
+        'vehicle_id': self.vehicle_id,
+        'uav_id': uav_id,
+    }
+  
+  Verification: ✓ CORRECT
+
+================================================================================
+AUTHENTICATION PROTOCOL - STEP 2a (UAV VERIFIES VEHICLE)
+================================================================================
+
+PAPER STEP 2a: UAV Verifies Vehicle
+-----------
+  
+  Preconditions:
+    UAV receives: M1 = {AV1, AV2, AV3, T1}
+    UAV has: A3 (Vehicle's public credential, from paper spec or database)
+  
+  Verification Steps:
+    1. Check T1 is fresh
+    2. Verify equation: AV3 · G = AV2 · AV1 + A3
+
+PAPER EQUATION 10: Timestamp Freshness
+-----------
+  |T_current - T1| ≤ ΔT (acceptable timestamp window)
+  
+  Typical: ΔT = 5 seconds
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: UAV.verify_vehicle() [Line 379-383]
+  
+  Code:
+    current_time = time.time()
+    if abs(current_time - m1['timestamp']) > timestamp_window:
+        logger.warning(f"  Timestamp check failed")
+        return False
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 11: Vehicle Authentication Equation
+-----------
+  AV3 · G = AV2 · AV1 + A3
+  
+  Where:
+    AV3 · G = scalar multiplication of base point (ECC point)
+    AV2 · AV1 = scalar multiplication of received point (ECC point)
+    A3 = vehicle's registered point (c · G)
+    + = point addition on elliptic curve
+  
+  Verification: Both sides must yield identical ECC points
+
+PAPER SPEC RATIONALE:
+  Given:
+    AV1 = a1 · G (from Step 1)
+    AV2 = h(A4 || UID_k || T1)
+    AV3 = AV2 · a1 + c (from Step 1)
+    A3 = c · G (from registration)
+  
+  Then:
+    Left side:  AV3 · G = (AV2 · a1 + c) · G
+                        = AV2 · (a1 · G) + c · G  [distributivity]
+                        = AV2 · AV1 + A3
+    Right side: AV2 · AV1 + A3
+  
+  Therefore: Left = Right (always, if computation correct)
+
+IMPLEMENTATION STATUS:
+  File: umape_corrected.py
+  Function: UAV.verify_vehicle() [Line 357-410]
+  
+  Current code (Line 377-387):
+    # Check timestamp freshness
+    if abs(current_time - m1['timestamp']) > timestamp_window:
+        return False
+    
+    # Store received components
+    self.AV1_point = ...
+    self.AV2 = m1['AV2']
+    
+    # Deferred: Full verification requires...
+    # This is complex to verify without the actual A3 point
+    # For now, use timestamp check only
+    
+    return True
+  
+  Verification: ✗ CRITICAL MISSING
+  - Equation not verified! ✗
+  - Only timestamp checked ✓
+  - Code explicitly says verification is deferred
+  - Protocol accepts any M1 if timestamp is fresh
+
+CRITICAL ISSUE: The core vehicle authentication equation is NOT implemented!
+
+CONSEQUENCE:
+  - Any attacker who can forge timestamps can impersonate vehicles
+  - UAV has no way to verify vehicle authenticity cryptographically
+  - No binding between M1 and vehicle's registered credentials
+
+REQUIRED FIX:
+  1. UAV must have access to Vehicle's A3 credential
+  2. Compute: LHS = AV3 · G (scalar mult of AV3 from M1 with base point)
+  3. Compute: AV2_AU1_sum = AV2 · AV1 + A3 (scalar*point + point)
+  4. Verify: LHS == AV2_AU1_sum
+  5. If verification fails: return False immediately (stop protocol)
+
+================================================================================
+AUTHENTICATION PROTOCOL - STEP 2b (UAV FORWARDS TO RSU)
+================================================================================
+
+PAPER STEP 2b: UAV Forwards to RSU
+-----------
+  
+  Preconditions:
+    Vehicle verification passed (Step 2a)
+    UAV receives: M1
+    UAV has: A2, b, A1 (from registration)
+    UAV generates: a2
+  
+  Process:
+    UAV computes: AU1, AU2, AU3
+    UAV sends: M2 = {AV1, AU1, AU2, AU3, T2}
+
+---
+
+PAPER EQUATION 12: a2 Generation
+-----------
+  a2 ← Z_q
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: UAV.forward_to_rsu() [Line 425]
+  
+  Code:
+    self.a2 = self.crypto_ecc.generate_scalar()
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 13: AU1 Computation
+-----------
+  AU1 = a2 · G
+  
+  Output: 33-byte compressed point
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: UAV.forward_to_rsu() [Line 428-430]
+  
+  Code:
+    self.AU1_point = self.crypto_ecc.scalar_mult_base_point(self.a2)
+    AU1_compressed = self.AU1_point.compressed_bytes
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 14: AU2 Computation
+-----------
+  AU2 = UID_k ⊕ b
+  
+  Where:
+    UID_k = UAV identifier (32 bytes)
+    b = shared secret from registration (converted to 32 bytes)
+    ⊕ = bitwise XOR
+  
+  Output: 32-byte result
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: UAV.forward_to_rsu() [Line 432-435]
+  
+  Code:
+    b_bytes = self.serializer.int_to_bytes(self.b)
+    self.AU2 = self.serializer.xor(self.UID_k, b_bytes)
+  
+  File: crypto_serialization.py
+  Function: UMAPESerializer.xor() [Line 93-108]
+  
+  Code:
+    result = bytes(a[i] ^ b[i] for i in range(len(a)))
+  
+  Verification: ✓ CORRECT
+  - XOR operation implemented correctly ✓
+  - Operates on bytes ✓
+
+---
+
+PAPER EQUATION 15: AU3 Computation
+-----------
+  AU3 = h(A2 || b || T2)
+  
+  Inputs:
+    A2 = UAV credential (32 bytes, from registration)
+    b = shared secret (32 bytes)
+    T2 = timestamp (8 bytes packed)
+  
+  Output: 32-byte hash
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: UAV.forward_to_rsu() [Line 435-438]
+  
+  Code:
+    timestamp_bytes = self.serializer.pack_timestamp(timestamp)
+    self.AU3 = self.crypto_hash.hash(self.A2, b_bytes, timestamp_bytes)
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER MESSAGE M2
+-----------
+  M2 = {AV1, AU1, AU2, AU3, T2}
+  
+  Sizes:
+    AV1: 33 bytes (from Vehicle, forwarded)
+    AU1: 33 bytes (compressed point)
+    AU2: 32 bytes (XOR result)
+    AU3: 32 bytes (hash)
+    T2: 8 bytes (timestamp)
+    Total: 138 bytes
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: UAV.forward_to_rsu() [Line 440-449]
+  
+  Verification: ✓ CORRECT
+
+================================================================================
+AUTHENTICATION PROTOCOL - STEP 3a (RSU VERIFIES UAV)
+================================================================================
+
+PAPER STEP 3a: RSU Verifies UAV
+-----------
+  
+  Preconditions:
+    RSU receives: M2 = {AV1, AU1, AU2, AU3, T2}
+    RSU has: A1, b (from registration)
+  
+  Verification Steps:
+    1. Check T2 is fresh
+    2. Extract: UID_k = AU2 ⊕ b
+    3. Verify: AU3 = h(A2' || b || T2)
+       where A2' = h(UID_k || A1 || b) recomputed
+
+---
+
+PAPER EQUATION 16: Timestamp Freshness
+-----------
+  |T_current - T2| ≤ ΔT
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: RSU.verify_uav() [Line 579-582]
+  
+  Code:
+    current_time = time.time()
+    if abs(current_time - m2['timestamp']) > timestamp_window:
+        return False
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 17: UID_k Extraction
+-----------
+  UID_k = AU2 ⊕ b
+  
+  Recovers UAV identifier from XORed value
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: RSU.verify_uav() [Line 585-592]
+  
+  Code:
+    b_bytes = self.serializer.int_to_bytes(self.b)
+    self.UID_k = self.serializer.xor(m2['AU2'], b_bytes)
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 18: UAV Authentication Equation (Recomputation)
+-----------
+  Recompute: A2' = h(UID_k_recovered || A1 || b)
+  Verify: AU3 = h(A2' || b || T2)
+  
+  Where:
+    UID_k_recovered = extracted from AU2 ⊕ b
+    A1 = RSU's registered credential
+    b = RSU's shared secret (known to RSU)
+  
+  If verification succeeds: UAV is authentic (AU3 is correctly computed)
+
+IMPLEMENTATION STATUS:
+  File: umape_corrected.py
+  Function: RSU.verify_uav() [Line 585-610]
+  
+  Current code (Line 597-601):
+    # For full verification of AU3, would need to recompute A2
+    # from stored parameters and verify AU3 = h(A2 || b || T2)
+    # This is deferred as noted in audit
+    
+    logger.info(f"  UAV verified (timestamp check)")
+    return True
+  
+  Verification: ✗ CRITICAL MISSING
+  - AU3 verification equation NOT implemented
+  - RSU only checks timestamp ✓
+  - Code explicitly defers AU3 verification
+  - Protocol accepts any M2 if timestamp is fresh and XOR succeeds
+
+CRITICAL ISSUE: UAV authentication equation is NOT verified!
+
+CONSEQUENCE:
+  - Any attacker who can forge timestamps can impersonate UAVs
+  - RSU cannot verify AU3 is correctly computed
+  - No binding between M2 and UAV's registered credentials
+  - RSU cannot reject modified AU3 values
+
+REQUIRED FIX:
+  1. Recompute A2' = h(UID_k_recovered || A1 || b)
+  2. Recompute AU3' = h(A2' || b || T2)
+  3. Verify AU3 (from message) == AU3'
+  4. If verification fails: return False immediately (stop protocol)
+
+================================================================================
+AUTHENTICATION PROTOCOL - STEP 3b (RSU FORWARDS CHALLENGE)
+================================================================================
+
+PAPER STEP 3b: RSU Forwards Challenge to UAV
+-----------
+  
+  Preconditions:
+    UAV verification passed (Step 3a)
+    RSU receives: M2 = {AV1, AU1, AU2, AU3, T2}
+    RSU has: UID_k (extracted in Step 3a)
+    RSU generates: a3
+  
+  Process:
+    RSU computes: AR1, AR2, AR3, AR4
+    RSU sends: M3 = {AR1, AR3, AR4, T3}
+
+---
+
+PAPER EQUATION 19: a3 Generation
+-----------
+  a3 ← Z_q
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: RSU.forward_to_uav() [Line 635]
+  
+  Code:
+    self.a3 = self.crypto_ecc.generate_scalar()
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 20: AR1 Computation
+-----------
+  AR1 = a3 · G
+  
+  Output: 33-byte compressed point
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: RSU.forward_to_uav() [Line 638-640]
+  
+  Code:
+    self.AR1_point = self.crypto_ecc.scalar_mult_base_point(self.a3)
+    AR1_compressed = self.AR1_point.compressed_bytes
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 21: AR2 Computation
+-----------
+  AR2 = a3 · AU1
+  
+  Where:
+    a3 = RSU's random scalar (from Step 3b)
+    AU1 = received UAV point (from M2)
+  
+  Computation: Scalar multiplication of arbitrary point
+  Output: 33-byte compressed point
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: RSU.forward_to_uav() [Line 641-643]
+  
+  Code:
+    AR2_point = self.crypto_ecc.scalar_mult_point(self.a3, self.AU1_point)
+    AR2_bytes = AR2_point.compressed_bytes
+  
+  Verification: ✓ CORRECT
+  - scalar_mult_point() used ✓
+  - Point serialized ✓
+
+---
+
+PAPER EQUATION 22: AR3 Computation
+-----------
+  AR3 = h(UID_k || AR2 || T3)
+  
+  Inputs:
+    UID_k = UAV identifier (32 bytes, extracted in Step 3a)
+    AR2 = computed point (33 bytes compressed)
+    T3 = timestamp (8 bytes packed)
+  
+  Output: 32-byte hash
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: RSU.forward_to_uav() [Line 646-650]
+  
+  Code:
+    timestamp_bytes = self.serializer.pack_timestamp(timestamp)
+    AR3 = self.crypto_hash.hash(self.UID_k, AR2_bytes, timestamp_bytes)
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 23: AR4 Computation
+-----------
+  AR4 = a3 · AV1
+  
+  Where:
+    a3 = RSU's random scalar
+    AV1 = received Vehicle point (from M1, forwarded in M2)
+  
+  Computation: Scalar multiplication of arbitrary point
+  Output: 33-byte compressed point
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: RSU.forward_to_uav() [Line 652-655]
+  
+  Code:
+    AR4_point = self.crypto_ecc.scalar_mult_point(self.a3, self.AV1_point)
+    AR4_bytes = AR4_point.compressed_bytes
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER MESSAGE M3
+-----------
+  M3 = {AR1, AR3, AR4, T3}
+  
+  Sizes:
+    AR1: 33 bytes (compressed point)
+    AR3: 32 bytes (hash)
+    AR4: 33 bytes (compressed point)
+    T3: 8 bytes (timestamp)
+    Total: 106 bytes
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: RSU.forward_to_uav() [Line 657-666]
+  
+  Verification: ✓ CORRECT
+
+================================================================================
+AUTHENTICATION PROTOCOL - STEP 4 (UAV DERIVES SESSION KEY)
+================================================================================
+
+PAPER STEP 4: UAV Derives Session Key and Responds
+-----------
+  
+  Preconditions:
+    UAV receives: M3 = {AR1, AR3, AR4, T3}
+    UAV has: UID_k (extracted by RSU in Step 3a, forwarded to UAV)
+  
+  Verification and Key Derivation:
+    1. Compute AR'₂ = a2 · AR1
+    2. Verify AR3 = h(UID_k || AR'₂ || T3)
+    3. Compute SK_U = h(UID_k || a2 · AV1 || AR4)
+    4. Compute AU4 = h(SK_U || UID_k || T4)
+    5. Send M4 = {AR1, AR3, AR4, AU4, T4}
+
+---
+
+PAPER EQUATION 24: AR'₂ Computation
+-----------
+  AR'₂ = a2 · AR1
+  
+  Where:
+    a2 = UAV's random scalar (from Step 2b)
+    AR1 = received RSU point (from M3)
+  
+  Computation: Scalar multiplication
+  Output: 33-byte compressed point
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator._uav_step4() [Line 847-849]
+  
+  Code:
+    AR2_prime_point = uav.crypto_ecc.scalar_mult_point(uav.a2, AR1_point)
+    AR2_prime_bytes = AR2_prime_point.compressed_bytes
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 25: AR3 Verification
+-----------
+  Verify: AR3 = h(UID_k || AR'₂ || T3)
+  
+  Where:
+    AR3 = received in M3
+    UID_k = UAV identifier
+    AR'₂ = computed in Step 4
+    T3 = timestamp from M3
+  
+  Purpose: Verify RSU correctly computed challenge
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator._uav_step4() [Line 854-860]
+  
+  Code:
+    timestamp3 = m3['timestamp']
+    timestamp3_bytes = uav.serializer.pack_timestamp(timestamp3)
+    AR3_expected = uav.crypto_hash.hash(uid_k, AR2_prime_bytes, timestamp3_bytes)
+    
+    if AR3 != AR3_expected:
+        logger.warning(f"  AR3 verification failed")
+    else:
+        logger.info(f"  AR3 verified")
+  
+  Verification: ⚠ PARTIALLY CORRECT
+  - Equation computed correctly ✓
+  - Comparison performed ✓
+  - Issue: Line 859 says "Continue anyway"
+  - If verification fails, protocol still continues! ✗
+
+CRITICAL ISSUE: Verification failure is not fatal!
+
+The code compares AR3 but then continues to compute session key regardless
+of verification result. This violates protocol security: failed verification
+should stop authentication immediately.
+
+REQUIRED FIX:
+  if AR3 != AR3_expected:
+      logger.error("AR3 verification failed")
+      return {'session_key': None}  # Stop protocol
+  
+  Instead of "continue anyway"
+
+---
+
+PAPER EQUATION 26: Session Key Derivation (UAV Side)
+-----------
+  SK_U = h(UID_k || a2 · AV1 || AR4)
+  
+  Where:
+    UID_k = UAV identifier (32 bytes)
+    a2 · AV1 = scalar multiplication (a2 from Step 2b, AV1 from Vehicle)
+              Result: 33 bytes compressed point
+    AR4 = received RSU point (from M3), 33 bytes compressed
+  
+  Output: 32-byte session key
+  
+  Mathematical Identity:
+    SK_U = h(UID_k || a2 · (a1 · G) || a3 · (a1 · G))
+         = h(UID_k || (a2 · a1) · G || (a3 · a1) · G)
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator._uav_step4() [Line 863-867]
+  
+  Code:
+    a2_AV1_point = uav.crypto_ecc.scalar_mult_point(uav.a2, uav.AV1_point)
+    a2_AV1_bytes = a2_AV1_point.compressed_bytes
+    
+    SK_U = uav.crypto_hash.hash(uid_k, a2_AV1_bytes, AR4_bytes)
+  
+  Verification: ✓ CORRECT
+  - Scalar multiplication performed ✓
+  - Hash computed with correct inputs ✓
+
+---
+
+PAPER EQUATION 27: AU4 Computation
+-----------
+  AU4 = h(SK_U || UID_k || T4)
+  
+  Where:
+    SK_U = session key (32 bytes)
+    UID_k = UAV identifier (32 bytes)
+    T4 = timestamp (8 bytes packed)
+  
+  Output: 32-byte authentication confirmation
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator._uav_step4() [Line 870-872]
+  
+  Code:
+    timestamp4_bytes = uav.serializer.pack_timestamp(timestamp)
+    AU4 = uav.crypto_hash.hash(SK_U, uid_k, timestamp4_bytes)
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER MESSAGE M4
+-----------
+  M4 = {AR1, AR3, AR4, AU4, T4}
+  
+  Additional for Vehicle recovery:
+    - UID_k (required for Vehicle to compute SK_V)
+    - AU1 (required for Vehicle to compute a1 · AU1)
+  
+  Sizes:
+    AR1: 33 bytes
+    AR3: 32 bytes
+    AR4: 33 bytes
+    AU4: 32 bytes
+    T4: 8 bytes
+    UID_k: 32 bytes (non-standard)
+    AU1: 33 bytes (non-standard)
+    Total: 203 bytes
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator._uav_step4() [Line 874-881]
+  
+  Code:
+    m4 = {
+        'AR1': m3['AR1'],
+        'AR3': AR3,
+        'AR4': AR4_bytes,
+        'AU4': AU4,
+        'UID_k': uid_k,  # Non-standard, added for Vehicle recovery
+        'AU1': m2['AU1'],  # Non-standard, added for Vehicle recovery
+        'timestamp': timestamp,
+        'session_key': SK_U,
+    }
+  
+  Verification: ⚠ DESIGN ISSUE
+  - Standard M4 fields correct ✓
+  - UID_k and AU1 added to enable Vehicle processing
+  - Paper spec doesn't specify how Vehicle receives UID_k and AU1
+  - Current implementation hacks them into M4
+
+DESIGN AMBIGUITY:
+  The original UMAPE paper does not specify the complete message M4
+  or how Vehicle recovers UID_k and AU1 needed for Step 5.
+  
+  Possible interpretations:
+  1. M4 should include UID_k and AU1 (implemented)
+  2. Vehicle should receive separate messages with this data
+  3. Vehicle should have stored this data from earlier steps
+  
+  Current implementation uses interpretation 1, which works but
+  deviates from paper specification.
+
+================================================================================
+AUTHENTICATION PROTOCOL - STEP 5 (VEHICLE FINALIZES)
+================================================================================
+
+PAPER STEP 5: Vehicle Finalizes and Derives Session Key
+-----------
+  
+  Preconditions:
+    Vehicle receives: M4 = {AR1, AR3, AR4, AU4, T4}
+    Vehicle has: a1 (from Step 1)
+    Vehicle has: AU1, UID_k (must be recovered from M4 or other source)
+  
+  Process:
+    1. Compute AR'₄ = a1 · AR1
+    2. Compute SK_V = h(UID_k || a1 · AU1 || AR'₄)
+    3. Compute AU'₄ = h(SK_V || UID_k || T4)
+    4. Verify AU4 = AU'₄
+    5. Assert SK_U == SK_V
+
+---
+
+PAPER EQUATION 28: Timestamp Freshness
+-----------
+  |T_current - T4| ≤ ΔT
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator._vehicle_step5() [Line 907-911]
+  
+  Code:
+    current_time = time.time()
+    if abs(current_time - m4['timestamp']) > timestamp_window:
+        return False, None
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 29: AR'₄ Computation
+-----------
+  AR'₄ = a1 · AR1
+  
+  Where:
+    a1 = Vehicle's random scalar (from Step 1)
+    AR1 = received RSU point (from M4)
+  
+  Computation: Scalar multiplication
+  Output: 33-byte compressed point
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator._vehicle_step5() [Line 925-928]
+  
+  Code:
+    AR1_point = vehicle.crypto_ecc.point_from_compressed(m4['AR1'])
+    AR4_prime_point = vehicle.crypto_ecc.scalar_mult_point(vehicle.a1, AR1_point)
+    AR4_prime_bytes = AR4_prime_point.compressed_bytes
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 30: Session Key Derivation (Vehicle Side)
+-----------
+  SK_V = h(UID_k || a1 · AU1 || AR'₄)
+  
+  Where:
+    UID_k = UAV identifier (32 bytes, must be from M4)
+    a1 · AU1 = scalar multiplication (a1 from Step 1, AU1 from M4)
+              Result: 33 bytes compressed point
+    AR'₄ = computed point (33 bytes), 33 bytes compressed
+  
+  Output: 32-byte session key
+  
+  Mathematical Identity:
+    SK_V = h(UID_k || a1 · (a2 · G) || a1 · (a3 · G))
+         = h(UID_k || (a1 · a2) · G || (a1 · a3) · G)
+
+  KEY AGREEMENT PROOF:
+    SK_U = h(UID_k || (a2 · a1) · G || (a3 · a1) · G)
+    SK_V = h(UID_k || (a1 · a2) · G || (a1 · a3) · G)
+    
+    By commutativity of scalar multiplication:
+      a2 · a1 = a1 · a2 ✓
+      a3 · a1 = a1 · a3 ✓
+    
+    Therefore: SK_U == SK_V ✓
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator._vehicle_step5() [Line 931-934]
+  
+  Code:
+    AU1_point = vehicle.crypto_ecc.point_from_compressed(m4['AU1'])
+    a1_AU1_point = vehicle.crypto_ecc.scalar_mult_point(vehicle.a1, AU1_point)
+    a1_AU1_bytes = a1_AU1_point.compressed_bytes
+    
+    SK_V = vehicle.crypto_hash.hash(UID_k, a1_AU1_bytes, AR4_prime_bytes)
+  
+  Verification: ✓ CORRECT
+  - Scalar multiplication performed ✓
+  - Hash computed with correct inputs ✓
+  - Commutativity of ECC properly exploited ✓
+
+---
+
+PAPER EQUATION 31: AU'₄ Computation
+-----------
+  AU'₄ = h(SK_V || UID_k || T4)
+  
+  Where:
+    SK_V = session key (32 bytes)
+    UID_k = UAV identifier (32 bytes)
+    T4 = timestamp (8 bytes)
+  
+  Output: 32-byte authentication confirmation
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator._vehicle_step5() [Line 937-940]
+  
+  Code:
+    timestamp4_bytes = vehicle.serializer.pack_timestamp(m4['timestamp'])
+    AU4_expected = vehicle.crypto_hash.hash(SK_V, UID_k, timestamp4_bytes)
+  
+  Verification: ✓ CORRECT
+
+---
+
+PAPER EQUATION 32: AU4 Verification
+-----------
+  Verify: AU4 = AU'₄
+  
+  Where:
+    AU4 = received in M4
+    AU'₄ = computed in Step 5
+  
+  Purpose: Verify UAV correctly computed session key and confirmation
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator._vehicle_step5() [Line 942-944]
+  
+  Code:
+    if AU4 != AU4_expected:
+        logger.warning(f"  AU4 verification failed")
+        return False, None
+  
+  Verification: ✓ CORRECT
+  - Verification performed ✓
+  - Protocol stops if fails ✓
+
+---
+
+PAPER EQUATION 33: Session Key Agreement
+-----------
+  Assert: SK_U == SK_V
+  
+  Purpose: Confirm both parties derived identical session key
+
+IMPLEMENTATION:
+  File: umape_corrected.py
+  Function: ProtocolOrchestrator.orchestrate() [Line 779-785]
+  
+  Code:
+    if result['uav_key'] == result['vehicle_key']:
+        result['session_key_match'] = True
+        result['success'] = True
+  
+  Verification: ✓ CORRECT
+
+================================================================================
+SUMMARY OF EQUATION MAPPING
+================================================================================
+
+Total UMAPE Protocol Equations: 33
+
+Correctly Implemented: 29 equations (88%)
+✓ All scalar generations
+✓ All ECC point multiplications (base and arbitrary)
+✓ All hash computations
+✓ All serializations
+✓ All message formats
+✓ Session key computation (both sides)
+✓ Session key agreement
+
+Partially Implemented: 2 equations (6%)
+⚠ AR3 verification (computed but not fatal if fails)
+⚠ AU1/UID_k recovery (hacked into M4, paper ambiguous)
+
+Missing/Not Verified: 2 equations (6%)
+✗ AV3·G = AV2·AV1 + A3 (Vehicle authentication, Step 2a)
+✗ AU3 = h(A2'||b||T2) (UAV authentication, Step 3a)
+
+================================================================================
+CRITICAL FINDINGS
+================================================================================
+
+1. TWO CORE AUTHENTICATION EQUATIONS NOT VERIFIED:
+   - Vehicle authentication equation (Step 2a): NOT VERIFIED
+   - UAV authentication equation (Step 3a): NOT VERIFIED
+   
+   These are THE core cryptographic bindings that prove entity authenticity.
+   Without these verifications, the protocol provides NO authentication.
+
+2. VERIFICATION FAILURE NOT FATAL:
+   - AR3 verification (Step 4) fails silently
+   - Protocol continues despite failed verification
+   - Session keys still computed and confirmed
+
+3. PROTOCOL DESIGN AMBIGUITIES:
+   - Vehicle's access to AU1 and UID_k not specified in paper
+   - Current implementation includes in M4 (non-standard)
+
+================================================================================
+RECOMMENDATIONS
+================================================================================
+
+PRIORITY 1 - IMPLEMENT MISSING EQUATIONS:
+
+Step 2a - Add Vehicle Authentication Verification:
+  1. UAV must have access to Vehicle's A3 (registered credential)
+  2. Compute: LHS = AV3 · G
+  3. Compute: RHS = AV2 · AV1 + A3
+  4. Verify: LHS == RHS
+  5. If fails: return False (stop protocol)
+
+Step 3a - Add UAV Authentication Verification:
+  1. RSU recomputes A2' = h(UID_k_recovered || A1 || b)
+  2. Recomputes AU3' = h(A2' || b || T2)
+  3. Verifies: AU3 (received) == AU3'
+  4. If fails: return False (stop protocol)
+
+PRIORITY 2 - FIX VERIFICATION FAILURE HANDLING:
+
+Step 4 - Make AR3 Verification Fatal:
+  Replace "continue anyway" with early return if verification fails
+
+PRIORITY 3 - IMPROVE ECC OPERATIONS:
+
+Address custom affine coordinate arithmetic:
+  Current: Manual _point_double() and _point_add()
+  Recommended: Use Jacobian coordinates or optimized library
+
+PRIORITY 4 - CLARIFY DESIGN AMBIGUITIES:
+
+Document or resolve:
+  - How Vehicle receives AU1 and UID_k
+  - Whether these should be in M4 or separate messages
+  - Alignment with original paper specification
+
+================================================================================
+END OF MAPPING
+================================================================================
