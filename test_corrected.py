@@ -187,10 +187,12 @@ class TestProtocolMessages(unittest.TestCase):
         # Create entity instances
         self.vehicle = Vehicle(vehicle_id, "password", vehicle_reg)
         self.uav = UAV(uav_id, self.ta.registered_uavs[uav_id])
-        self.rsu = RSU(rsu_id, self.ta.registered_rsus[rsu_id])
+        self.rsu = RSU(rsu_id, self.ta.registered_rsus[rsu_id], registered_uavs={})
         
         # Set shared b on RSU
         self.rsu.set_shared_b(self.ta.registered_uavs[uav_id]['b'])
+        # PHASE 2 FIX: Register UAV with RSU for A2 verification
+        self.rsu.register_uav(self.ta.registered_uavs[uav_id]['UID_k'], self.ta.registered_uavs[uav_id]['A2'])
     
     def test_m1_message_format(self):
         """Test M1 message contains correct fields and sizes."""
@@ -264,8 +266,10 @@ class TestSessionKeyAgreement(unittest.TestCase):
         
         self.vehicle = Vehicle(vehicle_id, "password", vehicle_reg)
         self.uav = UAV(uav_id, self.ta.registered_uavs[uav_id])
-        self.rsu = RSU(rsu_id, self.ta.registered_rsus[rsu_id])
+        self.rsu = RSU(rsu_id, self.ta.registered_rsus[rsu_id], registered_uavs={})
         self.rsu.set_shared_b(self.ta.registered_uavs[uav_id]['b'])
+        # PHASE 2 FIX: Register UAV with RSU for A2 verification
+        self.rsu.register_uav(self.ta.registered_uavs[uav_id]['UID_k'], self.ta.registered_uavs[uav_id]['A2'])
         
         self.orchestrator = ProtocolOrchestrator()
     
@@ -363,8 +367,10 @@ class TestAttackScenarios(unittest.TestCase):
         
         self.vehicle = Vehicle(vehicle_id, "password", vehicle_reg)
         self.uav = UAV(uav_id, self.ta.registered_uavs[uav_id])
-        self.rsu = RSU(rsu_id, self.ta.registered_rsus[rsu_id])
+        self.rsu = RSU(rsu_id, self.ta.registered_rsus[rsu_id], registered_uavs={})
         self.rsu.set_shared_b(self.ta.registered_uavs[uav_id]['b'])
+        # PHASE 2 FIX: Register UAV with RSU for A2 verification
+        self.rsu.register_uav(self.ta.registered_uavs[uav_id]['UID_k'], self.ta.registered_uavs[uav_id]['A2'])
     
     def test_timestamp_replay_detection(self):
         """Test that old timestamps are rejected."""
