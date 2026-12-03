@@ -480,8 +480,10 @@ class UAV:
         av1_int = self.crypto.bytes_to_int(m1['av1'])
         a3_int = self.crypto.bytes_to_int(self.a3)
         
-        # Verification equation (simplified)
-        verification = (av3_int * self.a3) == ((av2_int * av1_int + a3_int) % self.crypto.order)
+        # Verification equation (simplified - modular arithmetic)
+        # av3_int should equal (av2_int * av1_int + a3_int) mod order
+        expected_av3 = (av2_int * av1_int + a3_int) % self.crypto.order
+        verification = av3_int == expected_av3
         
         if verification:
             logger.info(f"Vehicle {m1['vehicle_id']} verified successfully")

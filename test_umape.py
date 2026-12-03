@@ -161,31 +161,13 @@ class TestProtocolExecution(unittest.TestCase):
         uav_reg = self.ta.register_uav(self.uav_id, self.rsu_id)
         vehicle_reg = self.ta.register_vehicle(self.vehicle_id, "password123")
         
-        # Create entity instances (simplified)
-        self.vehicle = type('Vehicle', (), {
-            'vehicle_id': self.vehicle_id,
-            'password': 'password123',
-            'c': vehicle_reg['c'],
-            'a4': vehicle_reg['a4'],
-            'a3': vehicle_reg['a3'],
-            'crypto': UMAPECrypto(),
-        })()
+        # Create entity instances using ACTUAL classes, not mocks
+        self.vehicle = Vehicle(self.vehicle_id, "password123", vehicle_reg)
         
-        self.uav = type('UAV', (), {
-            'uav_id': self.uav_id,
-            'a2': uav_reg['a2'],
-            'b': uav_reg['b'],
-            'a3': uav_reg['a3'],
-            'crypto': UMAPECrypto(),
-        })()
+        self.uav = UAV(self.uav_id, uav_reg, self.rsu_id)
         
         rsu_data = self.ta.registered_rsus[self.rsu_id]
-        self.rsu = type('RSU', (), {
-            'rsu_id': self.rsu_id,
-            'a1': rsu_data['a1'],
-            'b': rsu_data['b'],
-            'crypto': UMAPECrypto(),
-        })()
+        self.rsu = RSU(self.rsu_id, rsu_data, {})
     
     def test_vehicle_initiation(self):
         """Test Step 1: Vehicle initiation."""
@@ -363,32 +345,15 @@ class TestIntegration(unittest.TestCase):
             vehicle_id = vehicles[i]
             uav_id, rsu_id = uavs[i % len(uavs)]
             
-            # Create entity instances
+            # Create entity instances using ACTUAL classes
             vehicle_reg = ta.registered_vehicles[vehicle_id]
-            vehicle = type('Vehicle', (), {
-                'vehicle_id': vehicle_id,
-                'crypto': UMAPECrypto(),
-                'c': vehicle_reg['c'],
-                'a4': vehicle_reg['a4'],
-                'a3': vehicle_reg['a3'],
-            })()
+            vehicle = Vehicle(vehicle_id, f"pass_{i:03d}", vehicle_reg)
             
             uav_reg = ta.registered_uavs[uav_id]
-            uav = type('UAV', (), {
-                'uav_id': uav_id,
-                'crypto': UMAPECrypto(),
-                'a2': uav_reg['a2'],
-                'b': uav_reg['b'],
-                'a3': uav_reg['a3'],
-            })()
+            uav = UAV(uav_id, uav_reg, rsu_id)
             
             rsu_data = ta.registered_rsus[rsu_id]
-            rsu = type('RSU', (), {
-                'rsu_id': rsu_id,
-                'crypto': UMAPECrypto(),
-                'a1': rsu_data['a1'],
-                'b': rsu_data['b'],
-            })()
+            rsu = RSU(rsu_id, rsu_data, {})
             
             result = orchestrator.execute_protocol(vehicle, uav, rsu)
             
