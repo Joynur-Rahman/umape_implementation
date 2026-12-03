@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=45", "wheel", "setuptools_scm[toml]>=6.2"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "umape"
+version = "2.0.0"
+description = "UMAPE: UAV-Assisted Secure Mutual Authentication Protocol"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "MIT"}
+authors = [
+    {name = "UMAPE Development Team"},
+]
+keywords = ["cryptography", "ecc", "mutual-authentication", "uav", "iot"]
+
+dependencies = [
+    "ecdsa>=0.18.0",
+    "cryptography>=3.4.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=6.0",
+    "pytest-asyncio>=0.21.0",
+    "black",
+    "pylint",
+]
+
+[project.urls]
+Homepage = "https://github.com/Joynur-Rahman/umape_implementation"
+Repository = "https://github.com/Joynur-Rahman/umape_implementation.git"
+Issues = "https://github.com/Joynur-Rahman/umape_implementation/issues"
+
+[tool.setuptools]
+packages = ["umape"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py", "*_test.py"]
+addopts = "-v --tb=short"
+
+[tool.black]
+line-length = 100
+target-version = ['py38']
