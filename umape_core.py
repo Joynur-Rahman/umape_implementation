@@ -393,7 +393,7 @@ class Vehicle:
         a1 = self.crypto.generate_random(32)
         a1_int = self.crypto.bytes_to_int(a1)
         
-        # Store for later use
+        # Store for later use in session key computation
         self.a1 = a1
         self.a1_int = a1_int
         
@@ -405,11 +405,17 @@ class Vehicle:
         t1_bytes = struct.pack('d', timestamp)
         av2 = self.crypto.hash_function(self.a4, uav_id_bytes, t1_bytes)
         
+        # Store AV2 for later session key computation
+        self.av2 = av2
+        
         # Compute AV3 = AV2 * a1 + c
         # This is ECC scalar multiplication and addition
         av2_int = self.crypto.bytes_to_int(av2)
         av3_int = (av2_int * a1_int) + self.crypto.bytes_to_int(self.c)
         av3 = self.crypto.int_to_bytes(av3_int % self.crypto.order, 32)
+        
+        # Store AV3 for later verification
+        self.av3 = av3
         
         # Message M1
         m1 = {
@@ -523,16 +529,16 @@ class UAV:
         self.a2_gen = a2
         self.a2_int = a2_int
         
-        # Compute AU1 = a2 * G
-        au1 = self.crypto.hash_function(a2, b'BASE_POINT_SCALAR_MULT')
+        # Compute AU1 = AV1 (the Vehicle's ephemeral value, forwarded for session key)
+        au1 = m1['av1']
         
         # Compute AU2 = UID_k ⊕ b
         uav_id_bytes = self.uav_id.encode().ljust(32, b'\x00')
         au2 = self.crypto.xor_operation(uav_id_bytes, self.b)
         
-        # Compute AU3 = h(A2 || b || T2)
+        # Compute AU3 = h(a2 || b || T2)
         t2_bytes = struct.pack('d', timestamp)
-        au3 = self.crypto.hash_function(self.a2, self.b, t2_bytes)
+        au3 = self.crypto.hash_function(a2, self.b, t2_bytes)
         
         # Message M2
         m2 = {
