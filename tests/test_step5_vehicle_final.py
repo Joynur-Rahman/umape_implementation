@@ -133,7 +133,8 @@ class TestStep5VehicleMessageFlow(unittest.TestCase):
         self.assertIn('timestamp', m1, "M1 should contain timestamp")
         
         # Step 2a: UAV verifies vehicle
-        verify_result = self.uav.verify_vehicle(m1, vehicle_A3_point=self.vehicle.A3_point)
+        self.uav.register_vehicle_credential(self.vehicle.vehicle_id, self.vehicle.A3_point)
+        verify_result = self.uav.verify_vehicle(m1, vehicle_id=self.vehicle.vehicle_id)
         self.assertTrue(verify_result, "UAV should verify Vehicle message")
         
         # Step 2b: UAV forwards to RSU
@@ -159,7 +160,8 @@ class TestStep5VehicleMessageFlow(unittest.TestCase):
         """Test that UAV Step 4 correctly verifies AR3 equation with the M3 created in Step 3b."""
         # Run Steps 1-3 to get a real M3
         m1 = self.vehicle.initiate_authentication(self.uav_id)
-        self.uav.verify_vehicle(m1, vehicle_A3_point=self.vehicle.A3_point)
+        self.uav.register_vehicle_credential(self.vehicle.vehicle_id, self.vehicle.A3_point)
+        self.uav.verify_vehicle(m1, vehicle_id=self.vehicle.vehicle_id)
         m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
         self.rsu.verify_uav(m2)
         m3 = self.rsu.forward_to_uav(m2)
@@ -221,15 +223,16 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
         
         # Steps 1-3: Get to M3 (RSU's challenge)
         m1 = vehicle_tamper.initiate_authentication(self.uav_id)
-        uav_tamper.verify_vehicle(m1, vehicle_A3_point=vehicle_tamper.A3_point)
+        uav_tamper.register_vehicle_credential(vehicle_tamper.vehicle_id, vehicle_tamper.A3_point)
+        uav_tamper.verify_vehicle(m1, vehicle_id=vehicle_tamper.vehicle_id)
         m2 = uav_tamper.forward_to_rsu(m1, self.rsu_id)
         rsu_tamper.verify_uav(m2)
         m3_legit = rsu_tamper.forward_to_uav(m2)
         
         # POSITIVE CONTROL: Verify _uav_step4() succeeds with valid M3
         orchestrator = ProtocolOrchestrator()
-        m4_valid = orchestrator._uav_step4(uav_tamper, m3_legit, rsu_tamper.UID_k, m2)
-        self.assertIsNotNone(m4_valid.get('session_key'),
+        m4_transmitted, m4_state = orchestrator._uav_step4(uav_tamper, m3_legit, rsu_tamper.UID_k, m2)
+        self.assertIsNotNone(m4_state.get('session_key'),
                             "_uav_step4() should succeed with valid M3 (positive control)")
         
         # Create tampered M3 by replacing AR1
@@ -238,10 +241,10 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
         m3_tampered['AR1'] = random_ar1.compressed_bytes
         
         # ACTUAL IMPLEMENTATION TEST: Call _uav_step4() with tampered M3
-        m4_result = orchestrator._uav_step4(uav_tamper, m3_tampered, rsu_tamper.UID_k, m2)
+        m4_transmitted_tampered, m4_state_tampered = orchestrator._uav_step4(uav_tamper, m3_tampered, rsu_tamper.UID_k, m2)
         
         # With tampered AR1, _uav_step4() should return session_key: None (rejection)
-        self.assertIsNone(m4_result.get('session_key'),
+        self.assertIsNone(m4_state_tampered.get('session_key'),
                          "_uav_step4() must reject tampered M3 and return session_key=None")
     
     def test_stale_timestamp_in_m3_causes_rejection(self):
@@ -258,15 +261,16 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
         
         # Steps 1-3: Get to M3
         m1 = vehicle_stale.initiate_authentication(self.uav_id)
-        uav_stale.verify_vehicle(m1, vehicle_A3_point=vehicle_stale.A3_point)
+        uav_stale.register_vehicle_credential(vehicle_stale.vehicle_id, vehicle_stale.A3_point)
+        uav_stale.verify_vehicle(m1, vehicle_id=vehicle_stale.vehicle_id)
         m2 = uav_stale.forward_to_rsu(m1, self.rsu_id)
         rsu_stale.verify_uav(m2)
         m3_legit = rsu_stale.forward_to_uav(m2)
         
         # POSITIVE CONTROL: Verify _uav_step4() succeeds with valid M3
         orchestrator = ProtocolOrchestrator()
-        m4_valid = orchestrator._uav_step4(uav_stale, m3_legit, rsu_stale.UID_k, m2)
-        self.assertIsNotNone(m4_valid.get('session_key'),
+        m4_transmitted, m4_state = orchestrator._uav_step4(uav_stale, m3_legit, rsu_stale.UID_k, m2)
+        self.assertIsNotNone(m4_state.get('session_key'),
                             "_uav_step4() should succeed with valid M3 (positive control)")
         
         # Create M3 with stale timestamp (60 seconds old - well outside 5-second window)
@@ -274,10 +278,10 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
         m3_stale['timestamp'] = time.time() - 60.0
         
         # NEGATIVE TEST: Call _uav_step4() with stale M3
-        m4_result = orchestrator._uav_step4(uav_stale, m3_stale, rsu_stale.UID_k, m2)
+        m4_transmitted_stale, m4_state_stale = orchestrator._uav_step4(uav_stale, m3_stale, rsu_stale.UID_k, m2)
         
         # With stale timestamp, _uav_step4() MUST reject and return session_key: None
-        self.assertIsNone(m4_result.get('session_key'),
+        self.assertIsNone(m4_state_stale.get('session_key'),
                          "Stale M3 must be rejected - session_key must be None")
 
 
