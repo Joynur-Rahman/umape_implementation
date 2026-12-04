@@ -43,13 +43,16 @@ class TestVehicleAuthentication_Step2a(unittest.TestCase):
         
         self.vehicle = Vehicle(self.vehicle_id, "password", self.vehicle_reg)
         self.uav = UAV(self.uav_id, self.ta.registered_uavs[self.uav_id])
+        
+        # Register vehicle credential with UAV (paper model: TA sends A3 to UAV)
+        self.uav.register_vehicle_credential(self.vehicle_id, self.vehicle.A3_point)
     
     def test_valid_vehicle_message_passes_equation(self):
         """Test that correctly generated vehicle message passes equation verification."""
         m1 = self.vehicle.initiate_authentication(self.uav_id)
         
-        # Verify with correct A3 point
-        result = self.uav.verify_vehicle(m1, vehicle_A3_point=self.vehicle.A3_point, timestamp_window=5.0)
+        # Verify using vehicle_id from registered credential store
+        result = self.uav.verify_vehicle(m1, vehicle_id=self.vehicle_id, timestamp_window=5.0)
         
         self.assertTrue(result, "Valid vehicle message should pass authentication equation")
     
@@ -62,7 +65,7 @@ class TestVehicleAuthentication_Step2a(unittest.TestCase):
         modified_m1['AV3'] = b'\x00' * 32  # Replace with zeros
         
         # Verify should fail
-        result = self.uav.verify_vehicle(modified_m1, vehicle_A3_point=self.vehicle.A3_point, timestamp_window=5.0)
+        result = self.uav.verify_vehicle(modified_m1, vehicle_id=self.vehicle_id, timestamp_window=5.0)
         
         self.assertFalse(result, "Modified AV3 should fail authentication equation")
     
@@ -77,7 +80,7 @@ class TestVehicleAuthentication_Step2a(unittest.TestCase):
         modified_m1['AV1'] = random_point.compressed_bytes
         
         # Verify should fail (AV1 no longer matches)
-        result = self.uav.verify_vehicle(modified_m1, vehicle_A3_point=self.vehicle.A3_point, timestamp_window=5.0)
+        result = self.uav.verify_vehicle(modified_m1, vehicle_id=self.vehicle_id, timestamp_window=5.0)
         
         self.assertFalse(result, "Modified AV1 should fail authentication equation")
     
@@ -85,10 +88,13 @@ class TestVehicleAuthentication_Step2a(unittest.TestCase):
         """Test that missing A3 point prevents verification."""
         m1 = self.vehicle.initiate_authentication(self.uav_id)
         
-        # Verify without A3 point
-        result = self.uav.verify_vehicle(m1, vehicle_A3_point=None, timestamp_window=5.0)
+        # Create a new UAV without the vehicle credential registered
+        uav_no_cred = UAV("uav_no_cred", self.ta.registered_uavs[self.uav_id])
+        # Don't register vehicle credential - should fail
         
-        self.assertFalse(result, "Missing A3 point should prevent verification")
+        result = uav_no_cred.verify_vehicle(m1, vehicle_id=self.vehicle_id, timestamp_window=5.0)
+        
+        self.assertFalse(result, "Missing vehicle credential should prevent verification")
     
     def test_equation_av3g_equals_av2av1_plus_a3(self):
         """Test the mathematical identity: AV3·G = AV2·AV1 + A3."""
@@ -281,8 +287,9 @@ class TestAR3VerificationFailure_Step4(unittest.TestCase):
         # Step 1
         m1 = self.vehicle.initiate_authentication(self.uav_id)
         
-        # Step 2
-        self.uav.verify_vehicle(m1, vehicle_A3_point=self.vehicle.A3_point)
+        # Step 2 - register credential first
+        self.uav.register_vehicle_credential(self.vehicle.vehicle_id, self.vehicle.A3_point)
+        self.uav.verify_vehicle(m1, vehicle_id=self.vehicle.vehicle_id)
         m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
         
         # Step 3

@@ -296,6 +296,7 @@ class Vehicle:
         self.AV2 = None
         self.AV3 = None
         self.session_key = None
+        self.current_uav_id = None  # Track current UAV for protocol flow
         
         logger.info(f"Vehicle {vehicle_id} initialized")
     
@@ -316,7 +317,10 @@ class Vehicle:
         Returns:
             Message M1
         """
-        logger.info(f"Vehicle {self.vehicle_id} Step 1: Initiate authentication")
+        logger.info(f"Vehicle {self.vehicle_id} Step 1: Initiate authentication with UAV {uav_id}")
+        
+        # Store current UAV ID for protocol flow (used in Step 5)
+        self.current_uav_id = uav_id
         
         timestamp = time.time()
         
@@ -330,7 +334,8 @@ class Vehicle:
         logger.info(f"  Computed AV1 = a1 * G")
         
         # Compute AV2 = h(A4 || UID_k || T1)
-        uav_id_bytes = uav_id.encode('utf-8')
+        # Use canonical UID_k encoding: 32-byte padded (matches TA registration)
+        uav_id_bytes = uav_id.encode('utf-8').ljust(32, b'\x00')  # Canonical encoding
         timestamp_bytes = self.serializer.pack_timestamp(timestamp)
         self.AV2 = self.crypto_hash.hash(self.A4, uav_id_bytes, timestamp_bytes)
         logger.info(f"  Computed AV2 = h(A4 || {uav_id} || T1)")
@@ -394,6 +399,12 @@ class UAV:
         self.A1 = registration_data['A1']
         self.UID_k = registration_data['UID_k']
         
+        # Paper credential distribution: UAV receives and stores registered vehicle A3 credentials
+        # From paper Section IV: "TA sends {A3} to UAV for future computation"
+        # This maps vehicle ID to their registered A3 point for use in Step 2a verification
+        # Key: vehicle_id_bytes (32-byte padded), Value: A3_point (ECC point object)
+        self.registered_vehicles = {}  # Registered vehicle credential store
+        
         # Protocol state
         self.a2 = None  # Private scalar for this session
         self.AU1_point = None  # a2 * G
@@ -406,9 +417,25 @@ class UAV:
         
         logger.info(f"UAV {uav_id} initialized")
     
-    def verify_vehicle(self, m1: Dict, vehicle_A3_point: 'ECCPoint' = None, timestamp_window: float = 5.0) -> bool:
+    def register_vehicle_credential(self, vehicle_id: str, A3_point: 'ECCPoint'):
         """
-        Step 2a: UAV verifies vehicle message M1.
+        Register a vehicle's A3 credential with this UAV.
+        
+        Called during TA registration for each vehicle-UAV pair.
+        From paper Section IV: "TA sends {A3} to UAV for future computation"
+        
+        Args:
+            vehicle_id: Vehicle identifier (string)
+            A3_point: Vehicle's registered A3 point (c*G) - ECC point object
+        """
+        # Use canonical UID_k encoding: 32-byte padded (matches registration)
+        vehicle_id_bytes = vehicle_id.encode('utf-8').ljust(32, b'\x00')
+        self.registered_vehicles[vehicle_id_bytes] = A3_point
+        logger.debug(f"UAV {self.uav_id} registered vehicle {vehicle_id} with A3 credential")
+    
+    def verify_vehicle(self, m1: Dict, vehicle_id: str, timestamp_window: float = 5.0) -> bool:
+        """
+        Step 2a: UAV verifies vehicle message M1 using registered A3 credential.
         
         From paper:
         1. Check timestamp freshness
@@ -419,14 +446,13 @@ class UAV:
           
         Args:
             m1: Message M1 from Vehicle
-            vehicle_A3_point: Vehicle's registered A3 point (c*G)
-                             Must be obtained from registration database or message
+            vehicle_id: Vehicle identifier (to look up registered A3 from UAV's store)
             timestamp_window: Allowed timestamp window in seconds
             
         Returns:
             True if verification succeeds, False otherwise
         """
-        logger.info(f"UAV {self.uav_id} Step 2a: Verify Vehicle")
+        logger.info(f"UAV {self.uav_id} Step 2a: Verify Vehicle {vehicle_id}")
         
         try:
             # Check timestamp freshness
@@ -440,6 +466,15 @@ class UAV:
             self.AV1_point = self.crypto_ecc.point_from_compressed(m1['AV1'])
             self.AV2 = m1['AV2']
             AV3_bytes = m1['AV3']
+            
+            # Look up vehicle's registered A3 credential from UAV's credential store
+            # From paper: "TA sends {A3} to UAV for future computation"
+            vehicle_id_bytes = vehicle_id.encode('utf-8').ljust(32, b'\x00')
+            if vehicle_id_bytes not in self.registered_vehicles:
+                logger.error(f"  Vehicle {vehicle_id} not registered with this UAV")
+                return False
+            vehicle_A3_point = self.registered_vehicles[vehicle_id_bytes]
+            logger.info(f"  Retrieved registered A3 for vehicle {vehicle_id}")
             
             # Verify equation: AV3·G = AV2·AV1 + A3
             # CRITICAL: This is the core vehicle authentication check
@@ -801,6 +836,11 @@ class ProtocolOrchestrator:
         }
         
         try:
+            # Register vehicle credentials with UAV (from paper: TA sends A3 to UAV)
+            # This establishes the distributed credential model per paper specification
+            uav.register_vehicle_credential(vehicle.vehicle_id, vehicle.A3_point)
+            logger.info(f"Registered vehicle {vehicle.vehicle_id} credential with UAV {uav_id}")
+            
             # Step 1: Vehicle initiates
             logger.info("--- STEP 1: Vehicle Initiates ---")
             start = time.time()
@@ -814,11 +854,11 @@ class ProtocolOrchestrator:
             }
             logger.info(f"Step 1 complete ({result['timings']['step1']:.6f}s)")
             
-            # Step 2a: UAV verifies Vehicle
+            # Step 2a: UAV verifies Vehicle using registered credential store
             logger.info("--- STEP 2a: UAV Verifies Vehicle ---")
             start = time.time()
-            # Pass Vehicle's A3 point for cryptographic verification
-            if not uav.verify_vehicle(m1, vehicle_A3_point=vehicle.A3_point, timestamp_window=timestamp_window):
+            # UAV verifies Vehicle using its registered credential store (matches paper model)
+            if not uav.verify_vehicle(m1, vehicle_id=vehicle.vehicle_id, timestamp_window=timestamp_window):
                 result['errors'].append("Step 2a: Vehicle verification failed (authentication equation)")
                 logger.error("Vehicle verification failed")
                 return result
@@ -864,26 +904,26 @@ class ProtocolOrchestrator:
             # Step 4: UAV computes session key and responds
             logger.info("--- STEP 4: UAV Computes Session Key ---")
             start = time.time()
-            # Pass M2 to Step 4 so we can extract AU1 for forwarding to Vehicle
-            m4 = self._uav_step4(uav, m3, rsu.UID_k, m2, timestamp_window)
+            # M4 now returns both transmitted message and internal state (separated per paper)
+            m4_transmitted, m4_state = self._uav_step4(uav, m3, rsu.UID_k, m2, timestamp_window)
             result['timings']['step4'] = time.time() - start
-            result['messages']['M4'] = {
-                'AR1_size': len(m4['AR1']),
-                'AR3_size': len(m4['AR3']),
-                'AR4_size': len(m4['AR4']),
-                'AU4_size': len(m4['AU4']),
-                'UID_k_size': len(m4['UID_k']),
-                'AU1_size': len(m4['AU1']),
-                'timestamp': m4['timestamp'],
+            
+            # M4 transmitted format validation (exactly 4 paper-specified fields)
+            result['messages']['M4_transmitted'] = {
+                'AR1_size': len(m4_transmitted['AR1']),
+                'AU1_size': len(m4_transmitted['AU1']),
+                'AU4_size': len(m4_transmitted['AU4']),
+                'timestamp': m4_transmitted['timestamp'],
+                'field_count': 4,  # Paper specifies exactly 4 fields
             }
-            result['uav_key'] = m4['session_key'].hex() if m4['session_key'] else None
+            result['uav_key'] = m4_state['session_key'].hex() if m4_state['session_key'] else None
             logger.info(f"Step 4 complete ({result['timings']['step4']:.6f}s)")
             
             # Step 5: Vehicle finalizes and verifies
             logger.info("--- STEP 5: Vehicle Finalizes ---")
             start = time.time()
             m5_success, vehicle_key = self._vehicle_step5(
-                vehicle, m4, ta, timestamp_window
+                vehicle, m4_transmitted, m4_state, timestamp_window
             )
             result['timings']['step5'] = time.time() - start
             result['vehicle_key'] = vehicle_key.hex() if vehicle_key else None
@@ -997,30 +1037,36 @@ class ProtocolOrchestrator:
             AU4 = uav.crypto_hash.hash(SK_U, uid_k, timestamp4_bytes)
             logger.info(f"  Computed AU4 = h(SK_U || UID_k || T4)")
             
-            # Create M4 (include AU1 and UID_k for Vehicle in Step 5)
-            m4 = {
+            # Create M4 transmitted message - exactly per paper: {AR1, AU1, AU4, T4}
+            m4_transmitted = {
                 'AR1': m3['AR1'],
-                'AR3': AR3,
-                'AR4': AR4_bytes,
+                'AU1': m2['AU1'],
                 'AU4': AU4,
-                'UID_k': uid_k,  # For Vehicle to use in Step 5
-                'AU1': m2['AU1'],  # Include AU1 from M2 for Vehicle
-                'timestamp': timestamp,
-                'session_key': SK_U,
+                'timestamp': timestamp,  # T4
             }
             
-            logger.info(f"  M4 created with session key")
-            return m4
+            # Internal step state (not transmitted)
+            # Separated from M4 transmission per paper specification
+            m4_state = {
+                'session_key': SK_U,
+                'AR3': AR3,
+                'AR4': AR4_bytes,
+                'UID_k': uid_k,
+            }
+            
+            logger.info(f"  M4 transmitted created (4 fields: AR1, AU1, AU4, T4)")
+            logger.info(f"  Session key computed: {SK_U.hex()[:16]}...")
+            return m4_transmitted, m4_state
             
         except Exception as e:
             logger.error(f"Step 4 failed: {e}", exc_info=True)
-            return {'session_key': None}
+            return {'session_key': None}, {}
     
     def _vehicle_step5(
         self,
         vehicle: Vehicle,
-        m4: Dict,
-        ta: TrustedAuthority,
+        m4_transmitted: Dict,
+        m4_state: Dict,
         timestamp_window: float = 5.0
     ) -> Tuple[bool, Optional[bytes]]:
         """
@@ -1036,8 +1082,8 @@ class ProtocolOrchestrator:
         
         Args:
             vehicle: Vehicle instance
-            m4: Message M4 from UAV
-            ta: TrustedAuthority (for credential retrieval if needed)
+            m4_transmitted: Message M4 from UAV (transmitted format: {AR1, AU1, AU4, T4})
+            m4_state: Internal state from Step 4 (session_key, AR3, AR4, UID_k)
             timestamp_window: Allowed timestamp window
             
         Returns:
@@ -1046,18 +1092,27 @@ class ProtocolOrchestrator:
         logger.info(f"Vehicle {vehicle.vehicle_id} Step 5: Finalize")
         
         try:
-            # Check timestamp
+            # Check M4 timestamp (T4)
             current_time = time.time()
-            if abs(current_time - m4['timestamp']) > timestamp_window:
-                logger.warning(f"  Timestamp check failed")
+            if abs(current_time - m4_transmitted['timestamp']) > timestamp_window:
+                logger.warning(f"  M4 Timestamp check failed")
                 return False, None
-            logger.info(f"  Timestamp valid")
+            logger.info(f"  M4 Timestamp valid")
             
-            # Receive M4
-            AR1_point = vehicle.crypto_ecc.point_from_compressed(m4['AR1'])
-            AR4_bytes = m4['AR4']
-            AU4 = m4['AU4']
-            UID_k = m4['UID_k']
+            # Receive M4 transmitted message (exactly 4 paper-specified fields)
+            AR1_point = vehicle.crypto_ecc.point_from_compressed(m4_transmitted['AR1'])
+            AU1_point = vehicle.crypto_ecc.point_from_compressed(m4_transmitted['AU1'])
+            AU4 = m4_transmitted['AU4']
+            
+            # Vehicle tracks UID_k from its own protocol state (Step 1)
+            # Vehicle does NOT depend on M4 for UID_k (matches paper model)
+            if not hasattr(vehicle, 'current_uav_id'):
+                logger.error(f"  Vehicle missing UAV ID from Step 1 state")
+                return False, None
+            
+            # From internal state: AR4, UID_k (for reference comparison only)
+            AR4_bytes = m4_state.get('AR4')
+            UID_k_expected = m4_state.get('UID_k')
             
             # Compute AR'₄ = a1 * AR1 (point multiplication)
             AR4_prime_point = vehicle.crypto_ecc.scalar_mult_point(vehicle.a1, AR1_point)
@@ -1065,28 +1120,19 @@ class ProtocolOrchestrator:
             logger.info(f"  Computed AR'₄ = a1 * AR1")
             
             # Compute SK_V = h(UID_k || a1 * AU1 || AR'₄)
-            # Note: We need AU1 from M2. In practice, Vehicle receives M2 or gets AU1 separately.
-            # For this implementation, assume Vehicle has AU1 from earlier step.
-            # If not available, return error.
-            
-            # In a real protocol flow, Vehicle would have AU1 from M2 or a separate transmission.
-            # For now, we'll use a placeholder recovery: AU1 must be provided via protocol state.
-            # Let's modify to accept AU1 in m4 or assume it's stored.
-            
-            if 'AU1' not in m4:
-                logger.error(f"  AU1 not provided in M4")
-                return False, None
-            
-            AU1_point = vehicle.crypto_ecc.point_from_compressed(m4['AU1'])
+            # AU1 is received in M4 transmitted message (from Step 2b via M2 forwarding)
             a1_AU1_point = vehicle.crypto_ecc.scalar_mult_point(vehicle.a1, AU1_point)
             a1_AU1_bytes = a1_AU1_point.compressed_bytes
             
-            SK_V = vehicle.crypto_hash.hash(UID_k, a1_AU1_bytes, AR4_prime_bytes)
+            # Use canonical UID_k from Vehicle's protocol state (set in Step 1)
+            canonical_UID_k = vehicle.current_uav_id.encode('utf-8').ljust(32, b'\x00')
+            SK_V = vehicle.crypto_hash.hash(canonical_UID_k, a1_AU1_bytes, AR4_prime_bytes)
+
             logger.info(f"  Computed SK_V = h(UID_k || a1*AU1 || AR'₄)")
             
             # Compute AU'₄ = h(SK_V || UID_k || T4)
-            timestamp4_bytes = vehicle.serializer.pack_timestamp(m4['timestamp'])
-            AU4_expected = vehicle.crypto_hash.hash(SK_V, UID_k, timestamp4_bytes)
+            timestamp4_bytes = vehicle.serializer.pack_timestamp(m4_transmitted['timestamp'])
+            AU4_expected = vehicle.crypto_hash.hash(SK_V, canonical_UID_k, timestamp4_bytes)
             
             # Verify AU4 = AU'₄
             if AU4 != AU4_expected:
