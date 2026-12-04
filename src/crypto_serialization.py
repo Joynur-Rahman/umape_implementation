@@ -211,6 +211,10 @@ class UMAPESerializer:
         
         From paper: UID_k is treated as a 32-byte identifier.
         
+        IMPORTANT: This function enforces strict length requirements to prevent
+        collisions where two different identifiers might produce the same canonical
+        form through truncation.
+        
         Args:
             identifier: String identifier (e.g., "uav_001", "vehicle_001")
             expected_length: Expected byte length after encoding (default 32)
@@ -219,24 +223,27 @@ class UMAPESerializer:
             Bytes of exactly expected_length
         
         Raises:
-            ValueError: If identifier cannot be encoded properly
+            ValueError: If identifier exceeds expected_length after encoding
         """
         # Encode identifier to bytes
         encoded = identifier.encode('utf-8')
         
         if len(encoded) == expected_length:
-            # Perfect fit
+            # Perfect fit - no loss of information
             return encoded
         elif len(encoded) < expected_length:
             # Pad with zeros to reach expected length
+            # Padding is safe: we're only adding information
             return encoded.ljust(expected_length, b'\x00')
         else:
-            # Identifier is too long - truncate with warning
-            logger.warning(
-                f"Identifier '{identifier}' exceeds {expected_length} bytes "
-                f"(encoded to {len(encoded)} bytes), truncating"
+            # Identifier is too long - REJECT to prevent collision attacks
+            # Two different identifiers must not produce the same canonical form
+            raise ValueError(
+                f"Identifier '{identifier}' exceeds maximum length. "
+                f"Encoded to {len(encoded)} bytes, expected at most {expected_length}. "
+                f"To avoid collisions, identifiers longer than {expected_length} bytes "
+                f"are not permitted. Use shorter identifier names."
             )
-            return encoded[:expected_length]
     
     @staticmethod
     def validate_field_length(data: bytes, expected_length: int, field_name: str = "field") -> None:

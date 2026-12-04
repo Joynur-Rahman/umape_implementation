@@ -104,12 +104,18 @@ class TestIdentityEncoding(unittest.TestCase):
         self.assertEqual(len(result), 32)
         self.assertEqual(result, exact_id.encode('utf-8'))
     
-    def test_long_identity_truncated(self):
-        """Test that long identifiers are truncated to 32 bytes."""
+    def test_long_identity_rejected(self):
+        """Test that identifiers longer than 32 bytes are rejected.
+        
+        This prevents collision attacks where two different identifiers
+        might produce the same 32-byte value through truncation.
+        """
         long_id = "x" * 50
-        result = self.serializer.canonical_identity(long_id, 32)
-        self.assertEqual(len(result), 32, "Long identifier should be truncated to 32 bytes")
-        self.assertEqual(result, long_id.encode('utf-8')[:32])
+        with self.assertRaises(ValueError) as context:
+            self.serializer.canonical_identity(long_id, 32)
+        
+        self.assertIn("exceeds maximum length", str(context.exception),
+                      "Should reject long identifiers explicitly")
     
     def test_identity_consistency(self):
         """Test that same identifier always produces same bytes."""
