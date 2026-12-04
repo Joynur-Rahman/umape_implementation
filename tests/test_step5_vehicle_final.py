@@ -245,12 +245,7 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
                          "_uav_step4() must reject tampered M3 and return session_key=None")
     
     def test_stale_timestamp_in_m3_causes_rejection(self):
-        """Test that stale timestamp in M3 should be rejected in _uav_step4().
-        
-        DISCOVERY: This test reveals that _uav_step4() is missing timestamp freshness validation.
-        The protocol paper likely requires M3 timestamp validation, but the current implementation
-        does not check it in Step 4.
-        """
+        """Test that stale timestamp in M3 is rejected by _uav_step4()."""
         # Create fresh instances
         vehicle_stale = Vehicle(self.vehicle_id, "password", self.vehicle_reg)
         uav_stale = UAV(self.uav_id, self.ta.registered_uavs[self.uav_id])
@@ -268,23 +263,22 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
         rsu_stale.verify_uav(m2)
         m3_legit = rsu_stale.forward_to_uav(m2)
         
-        # Create M3 with stale timestamp (60 seconds old)
+        # POSITIVE CONTROL: Verify _uav_step4() succeeds with valid M3
+        orchestrator = ProtocolOrchestrator()
+        m4_valid = orchestrator._uav_step4(uav_stale, m3_legit, rsu_stale.UID_k, m2)
+        self.assertIsNotNone(m4_valid.get('session_key'),
+                            "_uav_step4() should succeed with valid M3 (positive control)")
+        
+        # Create M3 with stale timestamp (60 seconds old - well outside 5-second window)
         m3_stale = m3_legit.copy()
         m3_stale['timestamp'] = time.time() - 60.0
         
-        # ACTUAL IMPLEMENTATION TEST: Call _uav_step4() with stale M3
-        orchestrator = ProtocolOrchestrator()
+        # NEGATIVE TEST: Call _uav_step4() with stale M3
         m4_result = orchestrator._uav_step4(uav_stale, m3_stale, rsu_stale.UID_k, m2)
         
-        # With current implementation, _uav_step4() does NOT check M3 timestamp freshness
-        # So this test documents the gap in the implementation
-        # TODO: _uav_step4() should check timestamp and reject stale M3
-        
-        # For now, verify that _uav_step4() currently returns a session key
-        # (this proves the gap - it should reject but doesn't)
-        if m4_result.get('session_key') is not None:
-            # Document finding
-            self.skipTest("_uav_step4() missing M3 timestamp freshness check - gap in Step 4 implementation")
+        # With stale timestamp, _uav_step4() MUST reject and return session_key: None
+        self.assertIsNone(m4_result.get('session_key'),
+                         "Stale M3 must be rejected - session_key must be None")
 
 
 class TestStep5VehicleMessageFormats(unittest.TestCase):
