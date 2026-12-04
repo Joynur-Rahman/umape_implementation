@@ -952,6 +952,16 @@ class ProtocolOrchestrator:
             AR1_point = uav.crypto_ecc.point_from_compressed(m3['AR1'])
             AR3 = m3['AR3']
             AR4_bytes = m3['AR4']
+            timestamp3 = m3['timestamp']
+            
+            # Check M3 timestamp freshness - CRITICAL FOR REPLAY PROTECTION
+            current_time = time.time()
+            if abs(current_time - timestamp3) > 5.0:  # 5-second default window
+                logger.error(f"  AUTHENTICATION FAILED: M3 timestamp stale")
+                logger.error(f"    Time diff: {abs(current_time - timestamp3):.1f}s exceeds 5.0s window")
+                logger.error(f"  Stopping authentication - M3 replay detected")
+                return {'session_key': None}
+            logger.info(f"  M3 timestamp valid")
             
             # Compute AR'₂ = a2 * AR1 (point multiplication)
             AR2_prime_point = uav.crypto_ecc.scalar_mult_point(uav.a2, AR1_point)
@@ -960,7 +970,6 @@ class ProtocolOrchestrator:
             
             # Verify AR3 = h(UID_k || AR'₂ || T3) - CRITICAL VERIFICATION
             # PRIORITY 2 FIX: Make verification failure FATAL (don't continue)
-            timestamp3 = m3['timestamp']
             timestamp3_bytes = uav.serializer.pack_timestamp(timestamp3)
             AR3_expected = uav.crypto_hash.hash(uid_k, AR2_prime_bytes, timestamp3_bytes)
             
