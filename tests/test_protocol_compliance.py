@@ -10,6 +10,7 @@ Using Edge-Computing for Enhanced IoV Systems"
 
 import unittest
 import time
+from unittest.mock import patch, MagicMock
 from umape_corrected import (
     TrustedAuthority, Vehicle, UAV, RSU, ProtocolOrchestrator
 )
@@ -457,8 +458,16 @@ class TestStep4FailureHandling(unittest.TestCase):
         self.assertEqual(m4_state, {}, "Step 4 should return empty state on failure")
     
     def test_orchestrator_stops_on_step4_failure(self):
-        """Test that orchestrator.orchestrate() stops cleanly when Step 4 fails."""
-        # Create a separate set of entities to avoid interfering with other tests
+        """Test that orchestrator.orchestrate() stops and skips Step 5 when Step 4 fails.
+        
+        Uses mock to force a deterministic Step 4 failure (stale M3 timestamp check),
+        then verifies:
+        1. orchestrate() returns unsuccessful result
+        2. Error message references Step 4
+        3. No session key is established
+        4. _vehicle_step5() is never called
+        """
+        # Create separate entities for this test
         ta_fail = TrustedAuthority()
         ta_fail.setup_phase()
         ta_fail.register_rsu("rsu_fail")
@@ -474,34 +483,40 @@ class TestStep4FailureHandling(unittest.TestCase):
             ta_fail.registered_uavs["uav_fail"]['A2']
         )
         
-        # Distribute vehicle credential (TA-controlled, paper-compliant)
+        # Distribute vehicle credential
         ta_fail.distribute_vehicle_credential_to_uav("uav_fail", "vehicle_fail")
         
-        # Call the full orchestrator.orchestrate() with a very tight timestamp window
-        # This forces M3 to become stale during the protocol run, triggering Step 4 failure
+        # Mock _uav_step4 to return (None, {}) to simulate Step 4 failure
+        # This forces a deterministic failure path regardless of timing
         orchestrator = ProtocolOrchestrator()
-        result = orchestrator.orchestrate(
-            vehicle_fail, uav_fail, rsu_fail, ta_fail,
-            "uav_fail", "rsu_fail",
-            timestamp_window=0.05  # 50ms window - will be exceeded during test execution
-        )
+        with patch.object(orchestrator, '_uav_step4', return_value=(None, {})):
+            # Also mock _vehicle_step5 to verify it is NEVER called
+            with patch.object(orchestrator, '_vehicle_step5') as mock_step5:
+                result = orchestrator.orchestrate(
+                    vehicle_fail, uav_fail, rsu_fail, ta_fail,
+                    "uav_fail", "rsu_fail"
+                )
         
-        # The protocol may succeed or fail depending on timing
-        # Key assertion: orchestrator must properly handle the None return from Step 4
-        # by NOT proceeding to Step 5
+        # Verify protocol fails
+        self.assertFalse(result['success'], 
+                        "Protocol must fail when Step 4 returns (None, {})")
         
-        if not result['success']:
-            # Protocol failed (likely due to stale M3 at Step 4)
-            self.assertIn('Step 4', ' '.join(result.get('errors', [])),
-                         "Protocol failure must be reported from Step 4")
-            self.assertIsNone(result['session_key'], "No session key on failure")
-            self.assertIsNone(result['uav_key'], "No UAV key on failure")
-            self.assertIsNone(result['vehicle_key'], "No vehicle key on failure")
-        else:
-            # Protocol succeeded - verify complete session-key agreement
-            # This validates the orchestrator runs all 5 steps correctly
-            self.assertTrue(result['session_key_match'], "Session keys should match on success")
-            self.assertIsNotNone(result['session_key'], "Session key must be established on success")
+        # Verify Step 4 failure is reported
+        error_text = ' '.join(result.get('errors', []))
+        self.assertIn('Step 4', error_text,
+                     "Error must reference Step 4 failure")
+        
+        # Verify no session key was established
+        self.assertIsNone(result['session_key'],
+                         "No session key should be established on Step 4 failure")
+        self.assertIsNone(result['uav_key'],
+                         "No UAV key should be computed on Step 4 failure")
+        self.assertIsNone(result['vehicle_key'],
+                         "No vehicle key should be computed on Step 4 failure")
+        
+        # CRITICAL: Verify _vehicle_step5 was never called
+        # This proves the orchestrator stops at Step 4 and does not proceed to Step 5
+        mock_step5.assert_not_called()
 
 
 if __name__ == '__main__':
