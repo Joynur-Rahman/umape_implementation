@@ -50,6 +50,9 @@ class TestStep5VehicleValidM4(unittest.TestCase):
             self.ta.registered_uavs[self.uav_id]['A2']
         )
         
+        # Use TA distribution flow (paper-compliant model) instead of direct injection
+        self.ta.distribute_vehicle_credential_to_uav(self.uav_id, self.vehicle_id)
+        
         self.orchestrator = ProtocolOrchestrator()
     
     def test_valid_m4_accepted(self):
@@ -118,6 +121,9 @@ class TestStep5VehicleMessageFlow(unittest.TestCase):
             self.ta.registered_uavs[self.uav_id]['UID_k'],
             self.ta.registered_uavs[self.uav_id]['A2']
         )
+        
+        # Use TA distribution flow (paper-compliant model) instead of direct injection
+        self.ta.distribute_vehicle_credential_to_uav(self.uav_id, self.vehicle_id)
         
         self.crypto = UMAPEECCCrypto()
         self.serializer = UMAPESerializer()
@@ -204,6 +210,9 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
             self.ta.registered_uavs[self.uav_id]['UID_k'],
             self.ta.registered_uavs[self.uav_id]['A2']
         )
+        
+        # Use TA distribution flow (paper-compliant model) instead of direct injection
+        self.ta.distribute_vehicle_credential_to_uav(self.uav_id, self.vehicle_id)
         
         self.crypto = UMAPEECCCrypto()
         self.serializer = UMAPESerializer()
