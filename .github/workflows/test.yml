@@ -31,7 +31,19 @@ jobs:
       run: |
         python -m pytest tests/ -v --tb=short
     
-    - name: Verify test count
+    - name: Verify minimum test count (Python 3.10 only)
+      if: matrix.python-version == '3.10'
       run: |
-        python -m pytest tests/ --collect-only -q | grep "test session" || true
-        echo "Expected: 55+ tests passing"
+        # Collect tests and count them
+        TEST_COUNT=$(python -m pytest tests/ --collect-only -q 2>&1 | tail -1 | grep -oE '^[0-9]+' || echo 0)
+        echo "Total tests collected: $TEST_COUNT"
+        
+        # Enforce minimum of 55 tests
+        MINIMUM_TESTS=55
+        
+        if [ "$TEST_COUNT" -lt "$MINIMUM_TESTS" ]; then
+          echo "ERROR: Expected at least $MINIMUM_TESTS tests, but found $TEST_COUNT"
+          exit 1
+        fi
+        
+        echo "✓ Test count verification passed: $TEST_COUNT >= $MINIMUM_TESTS"
