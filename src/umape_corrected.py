@@ -166,10 +166,8 @@ class TrustedAuthority:
         b = self.crypto_ecc.generate_scalar()
         b_bytes = self.serializer.int_to_bytes(b)
         
-        # UID_k must be 32 bytes (padded with zeros if necessary for XOR operations)
-        uav_id_bytes = uav_id.encode('utf-8')
-        if len(uav_id_bytes) < 32:
-            uav_id_bytes = uav_id_bytes.ljust(32, b'\x00')
+        # Use canonical identity encoding for UID_k (must be 32 bytes)
+        uav_id_bytes = self.serializer.canonical_identity(uav_id, 32)
         
         # Compute A2 = h(UID_k || A1 || b)
         A2 = self.crypto_hash.hash(uav_id_bytes, A1, b_bytes)
@@ -294,8 +292,8 @@ class TrustedAuthority:
         if '_distributed_vehicle_credentials' not in uav_data:
             uav_data['_distributed_vehicle_credentials'] = {}
         
-        # Use canonical vehicle ID format (matches what UAV uses in register_vehicle_credential)
-        vehicle_id_bytes = vehicle_id.encode('utf-8').ljust(32, b'\x00')
+        # Use canonical vehicle ID format for consistent encoding
+        vehicle_id_bytes = self.serializer.canonical_identity(vehicle_id, 32)
         uav_data['_distributed_vehicle_credentials'][vehicle_id_bytes] = A3_point
         
         logger.info(f"TA: Successfully distributed vehicle {vehicle_id} credential to UAV {uav_id}")
@@ -472,8 +470,8 @@ class UAV:
             vehicle_id: Vehicle identifier (string)
             A3_point: Vehicle's registered A3 point (c*G) - ECC point object
         """
-        # Use canonical UID_k encoding: 32-byte padded (matches registration)
-        vehicle_id_bytes = vehicle_id.encode('utf-8').ljust(32, b'\x00')
+        # Use canonical identity encoding: exactly 32 bytes (matches all other places)
+        vehicle_id_bytes = self.serializer.canonical_identity(vehicle_id, 32)
         self.registered_vehicles[vehicle_id_bytes] = A3_point
         logger.debug(f"UAV {self.uav_id} registered vehicle {vehicle_id} with A3 credential")
     
@@ -514,7 +512,7 @@ class UAV:
             # Look up vehicle's registered A3 credential from UAV's credential store
             # From paper: "TA sends {A3} to UAV for future computation"
             # Check both: TA-distributed credentials (primary) and legacy registered_vehicles (backward compat)
-            vehicle_id_bytes = vehicle_id.encode('utf-8').ljust(32, b'\x00')
+            vehicle_id_bytes = self.serializer.canonical_identity(vehicle_id, 32)
             
             vehicle_A3_point = None
             if hasattr(self, '_distributed_vehicle_credentials') and vehicle_id_bytes in self._distributed_vehicle_credentials:
@@ -1189,8 +1187,8 @@ class ProtocolOrchestrator:
             a1_AU1_point = vehicle.crypto_ecc.scalar_mult_point(vehicle.a1, AU1_point)
             a1_AU1_bytes = a1_AU1_point.compressed_bytes
             
-            # Use canonical UID_k from Vehicle's protocol state (set in Step 1)
-            canonical_UID_k = vehicle.current_uav_id.encode('utf-8').ljust(32, b'\x00')
+            # Use canonical UID_k encoding for consistent identity processing
+            canonical_UID_k = vehicle.serializer.canonical_identity(vehicle.current_uav_id, 32)
             SK_V = vehicle.crypto_hash.hash(canonical_UID_k, a1_AU1_bytes, AR4_prime_bytes)
 
             logger.info(f"  Computed SK_V = h(UID_k || a1*AU1 || AR'₄)")
