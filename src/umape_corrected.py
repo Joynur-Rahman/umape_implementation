@@ -967,13 +967,13 @@ class ProtocolOrchestrator:
             # Step 4: UAV computes session key and responds
             logger.info("--- STEP 4: UAV Computes Session Key ---")
             start = time.time()
-            # M4 now returns both transmitted message and internal state (separated per paper)
+            # M4 returns (m4_transmitted, m4_state) where m4_transmitted is None on failure
             m4_transmitted, m4_state = self._uav_step4(uav, m3, rsu.UID_k, m2, timestamp_window)
             result['timings']['step4'] = time.time() - start
             
-            # FAILURE HANDLING: Check if Step 4 succeeded before accessing M4 fields
-            if m4_state.get('session_key') is None:
-                result['errors'].append("Step 4: Failed to derive session key (AR3 verification or key derivation failed)")
+            # EXPLICIT FAILURE HANDLING: Check if m4_transmitted is None (indicates Step 4 failure)
+            if m4_transmitted is None:
+                result['errors'].append("Step 4: Failed (AR3 verification, timestamp check, or key derivation failed)")
                 logger.error("Step 4 failed - cannot proceed to Step 5")
                 return result
             
@@ -985,7 +985,7 @@ class ProtocolOrchestrator:
                 'timestamp': m4_transmitted['timestamp'],
                 'field_count': 4,  # Paper specifies exactly 4 fields
             }
-            result['uav_key'] = m4_state['session_key'].hex() if m4_state['session_key'] else None
+            result['uav_key'] = m4_state['session_key'].hex() if m4_state.get('session_key') else None
             logger.info(f"Step 4 complete ({result['timings']['step4']:.6f}s)")
             
             # Step 5: Vehicle finalizes and verifies
@@ -1031,7 +1031,7 @@ class ProtocolOrchestrator:
             logger.error(f"Orchestration failed: {e}", exc_info=True)
             return result
     
-    def _uav_step4(self, uav: UAV, m3: Dict, uid_k: bytes, m2: Dict, timestamp_window: float = 5.0) -> Dict:
+    def _uav_step4(self, uav: UAV, m3: Dict, uid_k: bytes, m2: Dict, timestamp_window: float = 5.0) -> Tuple[Optional[Dict], Dict]:
         """
         Step 4: UAV computes session key and responds.
         
@@ -1041,7 +1041,7 @@ class ProtocolOrchestrator:
         3. Verify AR3 = h(UID_k || AR'₂ || T3)
         4. Compute SK_U = h(UID_k || a2 * AV1 || AR4)
         5. Compute AU4 = h(SK_U || UID_k || T4)
-        6. Send M4 = {AR1, AR3, AR4, AU4, T4, UID_k, AU1}
+        6. Send M4 = {AR1, AU1, AU4, T4}
         
         Args:
             uav: UAV instance
@@ -1051,7 +1051,11 @@ class ProtocolOrchestrator:
             timestamp_window: Allowed timestamp window in seconds
             
         Returns:
-            Message M4 with computed session key
+            Tuple of (m4_transmitted, m4_state) where:
+            - m4_transmitted: Dict with 4 fields {AR1, AU1, AU4, timestamp} or None on failure
+            - m4_state: Dict with internal state (includes session_key) or empty dict on failure
+            
+            CRITICAL: Caller MUST check if m4_transmitted is None to detect failure
         """
         logger.info(f"UAV {uav.uav_id} Step 4: Compute Session Key")
         
@@ -1070,7 +1074,7 @@ class ProtocolOrchestrator:
                 logger.error(f"  AUTHENTICATION FAILED: M3 timestamp stale")
                 logger.error(f"    Time diff: {abs(current_time - timestamp3):.1f}s exceeds {timestamp_window}s window")
                 logger.error(f"  Stopping authentication - M3 replay detected")
-                return {'session_key': None}, {}
+                return None, {}  # EXPLICIT FAILURE: m4_transmitted is None
             logger.info(f"  M3 timestamp valid")
             
             # Compute AR'₂ = a2 * AR1 (point multiplication)
@@ -1079,7 +1083,6 @@ class ProtocolOrchestrator:
             logger.info(f"  Computed AR'₂ = a2 * AR1")
             
             # Verify AR3 = h(UID_k || AR'₂ || T3) - CRITICAL VERIFICATION
-            # PRIORITY 2 FIX: Make verification failure FATAL (don't continue)
             timestamp3_bytes = uav.serializer.pack_timestamp(timestamp3)
             AR3_expected = uav.crypto_hash.hash(uid_k, AR2_prime_bytes, timestamp3_bytes)
             
@@ -1088,13 +1091,11 @@ class ProtocolOrchestrator:
                 logger.error(f"    Received: {AR3.hex()[:32]}...")
                 logger.error(f"    Expected: {AR3_expected.hex()[:32]}...")
                 logger.error(f"  Stopping authentication - RSU challenge verification failed")
-                return {'session_key': None}, {}  # STOP PROTOCOL - don't derive key
+                return None, {}  # EXPLICIT FAILURE: m4_transmitted is None
             else:
                 logger.info(f"  ✓ AR3 verification passed")
             
             # Compute SK_U = h(UID_k || a2 * AV1 || AR4)
-            # Note: a2 * AV1 = a2 * (a1 * G) = (a2 * a1) * G (by associativity)
-            # We receive AV1 from M2, so: a2 * AV1_point
             a2_AV1_point = uav.crypto_ecc.scalar_mult_point(uav.a2, uav.AV1_point)
             a2_AV1_bytes = a2_AV1_point.compressed_bytes
             
@@ -1115,7 +1116,6 @@ class ProtocolOrchestrator:
             }
             
             # Internal step state (not transmitted)
-            # Separated from M4 transmission per paper specification
             m4_state = {
                 'session_key': SK_U,
                 'AR3': AR3,
@@ -1125,11 +1125,11 @@ class ProtocolOrchestrator:
             
             logger.info(f"  M4 transmitted created (4 fields: AR1, AU1, AU4, T4)")
             logger.info(f"  Session key computed: {SK_U.hex()[:16]}...")
-            return m4_transmitted, m4_state
+            return m4_transmitted, m4_state  # SUCCESS: m4_transmitted is not None
             
         except Exception as e:
             logger.error(f"Step 4 failed: {e}", exc_info=True)
-            return {'session_key': None}, {}
+            return None, {}  # EXPLICIT FAILURE: m4_transmitted is None
     
     def _vehicle_step5(
         self,
