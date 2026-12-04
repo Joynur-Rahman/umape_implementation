@@ -865,7 +865,7 @@ class ProtocolOrchestrator:
             logger.info("--- STEP 4: UAV Computes Session Key ---")
             start = time.time()
             # Pass M2 to Step 4 so we can extract AU1 for forwarding to Vehicle
-            m4 = self._uav_step4(uav, m3, rsu.UID_k, m2)
+            m4 = self._uav_step4(uav, m3, rsu.UID_k, m2, timestamp_window)
             result['timings']['step4'] = time.time() - start
             result['messages']['M4'] = {
                 'AR1_size': len(m4['AR1']),
@@ -922,7 +922,7 @@ class ProtocolOrchestrator:
             logger.error(f"Orchestration failed: {e}", exc_info=True)
             return result
     
-    def _uav_step4(self, uav: UAV, m3: Dict, uid_k: bytes, m2: Dict) -> Dict:
+    def _uav_step4(self, uav: UAV, m3: Dict, uid_k: bytes, m2: Dict, timestamp_window: float = 5.0) -> Dict:
         """
         Step 4: UAV computes session key and responds.
         
@@ -939,6 +939,7 @@ class ProtocolOrchestrator:
             m3: Message M3 from RSU
             uid_k: UID_k extracted by RSU
             m2: Message M2 (for AU1 extraction)
+            timestamp_window: Allowed timestamp window in seconds
             
         Returns:
             Message M4 with computed session key
@@ -956,9 +957,9 @@ class ProtocolOrchestrator:
             
             # Check M3 timestamp freshness - CRITICAL FOR REPLAY PROTECTION
             current_time = time.time()
-            if abs(current_time - timestamp3) > 5.0:  # 5-second default window
+            if abs(current_time - timestamp3) > timestamp_window:
                 logger.error(f"  AUTHENTICATION FAILED: M3 timestamp stale")
-                logger.error(f"    Time diff: {abs(current_time - timestamp3):.1f}s exceeds 5.0s window")
+                logger.error(f"    Time diff: {abs(current_time - timestamp3):.1f}s exceeds {timestamp_window}s window")
                 logger.error(f"  Stopping authentication - M3 replay detected")
                 return {'session_key': None}
             logger.info(f"  M3 timestamp valid")
