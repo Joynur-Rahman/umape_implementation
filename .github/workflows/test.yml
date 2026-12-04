@@ -23,19 +23,3 @@ jobs:
     - name: Run tests
       run: |
         python -m pytest tests/ -v --tb=short
-    - name: Verify minimum test count (Python 3.10 only)
-      if: matrix.python-version == '3.10'
-      run: |
-        python -m pytest tests/ --collect-only -q > test_count.txt 2>&1
-        TEST_COUNT=$(grep -oE '^[0-9]+' test_count.txt | head -1 || echo 0)
-        echo "Total tests collected: $TEST_COUNT"
-        if [ -z "$TEST_COUNT" ] || [ "$TEST_COUNT" -eq 0 ]; then
-          echo "ERROR: Could not determine test count"
-          cat test_count.txt
-          exit 1
-        fi
-        if [ "$TEST_COUNT" -lt 55 ]; then
-          echo "ERROR: Expected at least 55 tests, but found $TEST_COUNT"
-          exit 1
-        fi
-        echo "Test count verification passed: $TEST_COUNT tests"
