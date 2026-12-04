@@ -374,13 +374,16 @@ class TestAttackScenarios(unittest.TestCase):
     
     def test_timestamp_replay_detection(self):
         """Test that old timestamps are rejected."""
+        # Register vehicle credential with UAV first (paper model)
+        self.uav.register_vehicle_credential(self.vehicle.vehicle_id, self.vehicle.A3_point)
+        
         m1 = self.vehicle.initiate_authentication("uav_001")
         
         # Modify timestamp to be old
         m1['timestamp'] = time.time() - 10  # 10 seconds old
         
         # UAV verification should fail with default window
-        result = self.uav.verify_vehicle(m1, timestamp_window=5.0)
+        result = self.uav.verify_vehicle(m1, vehicle_id=self.vehicle.vehicle_id, timestamp_window=5.0)
         self.assertFalse(result, "Old timestamp should be rejected")
     
     def test_message_field_validation(self):
