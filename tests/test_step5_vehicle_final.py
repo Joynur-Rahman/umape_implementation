@@ -130,6 +130,12 @@ class TestStep5VehicleMessageFlow(unittest.TestCase):
     
     def test_message_flow_steps_1_to_3(self):
         """Test that Vehicle correctly initiates and messages flow through Steps 1-3."""
+        # Sync TA-distributed credentials to UAV instance (mimics orchestrator.orchestrate)
+        if self.uav_id in self.ta.registered_uavs:
+            ta_uav_data = self.ta.registered_uavs[self.uav_id]
+            if '_distributed_vehicle_credentials' in ta_uav_data:
+                self.uav._distributed_vehicle_credentials = ta_uav_data['_distributed_vehicle_credentials']
+        
         # Step 1: Vehicle initiates
         m1 = self.vehicle.initiate_authentication(self.uav_id)
         
@@ -138,10 +144,9 @@ class TestStep5VehicleMessageFlow(unittest.TestCase):
         self.assertIn('AV3', m1, "M1 should contain AV3")
         self.assertIn('timestamp', m1, "M1 should contain timestamp")
         
-        # Step 2a: UAV verifies vehicle
-        self.uav.register_vehicle_credential(self.vehicle.vehicle_id, self.vehicle.A3_point)
+        # Step 2a: UAV verifies vehicle using TA-distributed credential (no direct injection)
         verify_result = self.uav.verify_vehicle(m1, vehicle_id=self.vehicle.vehicle_id)
-        self.assertTrue(verify_result, "UAV should verify Vehicle message")
+        self.assertTrue(verify_result, "UAV should verify Vehicle using TA-distributed credential")
         
         # Step 2b: UAV forwards to RSU
         m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
@@ -163,10 +168,15 @@ class TestStep5VehicleMessageFlow(unittest.TestCase):
         self.assertIn('timestamp', m3, "M3 should contain timestamp")
     
     def test_ar3_verification_in_step_4(self):
-        """Test that UAV Step 4 correctly verifies AR3 equation with the M3 created in Step 3b."""
-        # Run Steps 1-3 to get a real M3
+        """Test that UAV Step 4 correctly verifies AR3 equation with TA-distributed credential."""
+        # Sync TA-distributed credentials to UAV instance
+        if self.uav_id in self.ta.registered_uavs:
+            ta_uav_data = self.ta.registered_uavs[self.uav_id]
+            if '_distributed_vehicle_credentials' in ta_uav_data:
+                self.uav._distributed_vehicle_credentials = ta_uav_data['_distributed_vehicle_credentials']
+        
+        # Run Steps 1-3 using TA-distributed credential (no direct injection)
         m1 = self.vehicle.initiate_authentication(self.uav_id)
-        self.uav.register_vehicle_credential(self.vehicle.vehicle_id, self.vehicle.A3_point)
         self.uav.verify_vehicle(m1, vehicle_id=self.vehicle.vehicle_id)
         m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
         self.rsu.verify_uav(m2)
@@ -220,7 +230,7 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
     
     def test_ar1_tampering_detected_in_ar3_verification(self):
         """Test that modified AR1 causes AR3 verification failure through _uav_step4()."""
-        # Setup fresh protocol instances
+        # Setup fresh protocol instances with TA distribution
         vehicle_tamper = Vehicle(self.vehicle_id, "password", self.vehicle_reg)
         uav_tamper = UAV(self.uav_id, self.ta.registered_uavs[self.uav_id])
         rsu_tamper = RSU(self.rsu_id, self.ta.registered_rsus[self.rsu_id])
@@ -230,9 +240,17 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
             self.ta.registered_uavs[self.uav_id]['A2']
         )
         
-        # Steps 1-3: Get to M3 (RSU's challenge)
+        # Distribute credential via TA (paper-compliant)
+        self.ta.distribute_vehicle_credential_to_uav(self.uav_id, self.vehicle_id)
+        
+        # Sync to UAV instance
+        if self.uav_id in self.ta.registered_uavs:
+            ta_uav_data = self.ta.registered_uavs[self.uav_id]
+            if '_distributed_vehicle_credentials' in ta_uav_data:
+                uav_tamper._distributed_vehicle_credentials = ta_uav_data['_distributed_vehicle_credentials']
+        
+        # Steps 1-3: Get to M3 using TA-distributed credential (no direct injection)
         m1 = vehicle_tamper.initiate_authentication(self.uav_id)
-        uav_tamper.register_vehicle_credential(vehicle_tamper.vehicle_id, vehicle_tamper.A3_point)
         uav_tamper.verify_vehicle(m1, vehicle_id=vehicle_tamper.vehicle_id)
         m2 = uav_tamper.forward_to_rsu(m1, self.rsu_id)
         rsu_tamper.verify_uav(m2)
@@ -258,7 +276,7 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
     
     def test_stale_timestamp_in_m3_causes_rejection(self):
         """Test that stale timestamp in M3 is rejected by _uav_step4()."""
-        # Create fresh instances
+        # Create fresh instances with TA distribution
         vehicle_stale = Vehicle(self.vehicle_id, "password", self.vehicle_reg)
         uav_stale = UAV(self.uav_id, self.ta.registered_uavs[self.uav_id])
         rsu_stale = RSU(self.rsu_id, self.ta.registered_rsus[self.rsu_id])
@@ -268,13 +286,38 @@ class TestStep5VehicleRejectionScenarios(unittest.TestCase):
             self.ta.registered_uavs[self.uav_id]['A2']
         )
         
-        # Steps 1-3: Get to M3
+        # Distribute credential via TA (paper-compliant)
+        self.ta.distribute_vehicle_credential_to_uav(self.uav_id, self.vehicle_id)
+        
+        # Sync to UAV instance
+        if self.uav_id in self.ta.registered_uavs:
+            ta_uav_data = self.ta.registered_uavs[self.uav_id]
+            if '_distributed_vehicle_credentials' in ta_uav_data:
+                uav_stale._distributed_vehicle_credentials = ta_uav_data['_distributed_vehicle_credentials']
+        
+        # Steps 1-3: Get to M3 using TA-distributed credential (no direct injection)
         m1 = vehicle_stale.initiate_authentication(self.uav_id)
-        uav_stale.register_vehicle_credential(vehicle_stale.vehicle_id, vehicle_stale.A3_point)
         uav_stale.verify_vehicle(m1, vehicle_id=vehicle_stale.vehicle_id)
         m2 = uav_stale.forward_to_rsu(m1, self.rsu_id)
         rsu_stale.verify_uav(m2)
         m3_legit = rsu_stale.forward_to_uav(m2)
+        
+        # POSITIVE CONTROL: Verify _uav_step4() succeeds with valid M3
+        orchestrator = ProtocolOrchestrator()
+        m4_transmitted, m4_state = orchestrator._uav_step4(uav_stale, m3_legit, rsu_stale.UID_k, m2)
+        self.assertIsNotNone(m4_state.get('session_key'),
+                            "_uav_step4() should succeed with valid M3 (positive control)")
+        
+        # Create M3 with stale timestamp (60 seconds old - well outside 5-second window)
+        m3_stale = m3_legit.copy()
+        m3_stale['timestamp'] = time.time() - 60.0
+        
+        # NEGATIVE TEST: Call _uav_step4() with stale M3
+        m4_transmitted_stale, m4_state_stale = orchestrator._uav_step4(uav_stale, m3_stale, rsu_stale.UID_k, m2)
+        
+        # With stale timestamp, _uav_step4() MUST reject and return session_key: None
+        self.assertIsNone(m4_state_stale.get('session_key'),
+                         "Stale M3 must be rejected - session_key must be None")
         
         # POSITIVE CONTROL: Verify _uav_step4() succeeds with valid M3
         orchestrator = ProtocolOrchestrator()
