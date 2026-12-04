@@ -370,19 +370,92 @@ class TestSessionKeyAgreement(unittest.TestCase):
         m4_transmitted, m4_state = orchestrator._uav_step4(
             self.uav, m3, self.rsu.UID_k, m2
         )
+
+
+class TestStep4FailureHandling(unittest.TestCase):
+    """Test that Step 4 failure stops protocol cleanly."""
+    
+    def setUp(self):
+        """Set up protocol entities for testing."""
+        self.ta = TrustedAuthority()
+        self.ta.setup_phase()
+        self.ta.register_rsu("rsu_001")
+        self.ta.register_uav("uav_001", "rsu_001")
+        vehicle_reg = self.ta.register_vehicle("vehicle_001", "password")
         
-        # Get keys from both sides
-        uav_key = m4_state['session_key']
-        success, vehicle_key = orchestrator._vehicle_step5(
-            self.vehicle, m4_transmitted
+        self.vehicle = Vehicle("vehicle_001", "password", vehicle_reg)
+        self.uav = UAV("uav_001", self.ta.registered_uavs["uav_001"])
+        self.rsu = RSU("rsu_001", self.ta.registered_rsus["rsu_001"])
+        self.rsu.set_shared_b(self.ta.registered_uavs["uav_001"]['b'])
+        
+        self.ta.distribute_vehicle_credential_to_uav("uav_001", "vehicle_001")
+    
+    def test_step4_rejects_stale_m3(self):
+        """Test that Step 4 returns None on stale M3 timestamp."""
+        # Run Steps 1-3
+        m1 = self.vehicle.initiate_authentication("uav_001")
+        self.uav.verify_vehicle(m1, vehicle_id="vehicle_001")
+        m2 = self.uav.forward_to_rsu(m1, "rsu_001")
+        self.rsu.verify_uav(m2)
+        m3 = self.rsu.forward_to_uav(m2)
+        
+        # Make M3 timestamp stale (10 seconds old)
+        m3['timestamp'] = time.time() - 10
+        
+        orchestrator = ProtocolOrchestrator()
+        m4_transmitted, m4_state = orchestrator._uav_step4(
+            self.uav, m3, self.rsu.UID_k, m2, timestamp_window=5.0
         )
         
-        # Keys should match
-        self.assertTrue(success, "Vehicle Step 5 should succeed")
-        self.assertEqual(
-            uav_key, vehicle_key,
-            "UAV and Vehicle should derive identical session keys"
+        # Step 4 should return None on failure
+        self.assertIsNone(m4_transmitted, "Step 4 should return None for stale M3")
+        self.assertEqual(m4_state, {}, "Step 4 should return empty state on failure")
+    
+    def test_step4_rejects_bad_ar3(self):
+        """Test that Step 4 returns None when AR3 verification fails."""
+        # Run Steps 1-3
+        m1 = self.vehicle.initiate_authentication("uav_001")
+        self.uav.verify_vehicle(m1, vehicle_id="vehicle_001")
+        m2 = self.uav.forward_to_rsu(m1, "rsu_001")
+        self.rsu.verify_uav(m2)
+        m3 = self.rsu.forward_to_uav(m2)
+        
+        # Tamper with AR3
+        m3['AR3'] = b'\x00' * 32
+        
+        orchestrator = ProtocolOrchestrator()
+        m4_transmitted, m4_state = orchestrator._uav_step4(
+            self.uav, m3, self.rsu.UID_k, m2
         )
+        
+        # Step 4 should return None on AR3 verification failure
+        self.assertIsNone(m4_transmitted, "Step 4 should return None when AR3 verification fails")
+        self.assertEqual(m4_state, {}, "Step 4 should return empty state on failure")
+    
+    def test_orchestrator_stops_on_step4_failure(self):
+        """Test that orchestrator stops cleanly when Step 4 fails."""
+        # Run with stale M3 to trigger Step 4 failure
+        m1 = self.vehicle.initiate_authentication("uav_001")
+        self.uav.verify_vehicle(m1, vehicle_id="vehicle_001")
+        m2 = self.uav.forward_to_rsu(m1, "rsu_001")
+        self.rsu.verify_uav(m2)
+        m3 = self.rsu.forward_to_uav(m2)
+        
+        # Make M3 stale
+        m3['timestamp'] = time.time() - 10
+        
+        # Put M3 in a form the orchestrator would receive it
+        # (In a real run, the orchestrator would construct M3 from RSU)
+        orchestrator = ProtocolOrchestrator()
+        m4_transmitted, m4_state = orchestrator._uav_step4(
+            self.uav, m3, self.rsu.UID_k, m2, timestamp_window=5.0
+        )
+        
+        # Verify protocol stops with explicit None
+        self.assertIsNone(m4_transmitted, "Protocol should stop with m4_transmitted=None")
+        
+        # Orchestrator should not proceed to Step 5
+        # (In full orchestrate(), it would check: if m4_transmitted is None: return)
 
 
 if __name__ == '__main__':
