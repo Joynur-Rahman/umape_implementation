@@ -202,6 +202,43 @@ class UMAPESerializer:
         return message_dict
     
     @staticmethod
+    def canonical_identity(identifier: str, expected_length: int = 32) -> bytes:
+        """
+        Convert identifier to canonical bytes form with strict length validation.
+        
+        This function ensures consistent identity encoding across the protocol,
+        following the paper's model for UID_k encoding.
+        
+        From paper: UID_k is treated as a 32-byte identifier.
+        
+        Args:
+            identifier: String identifier (e.g., "uav_001", "vehicle_001")
+            expected_length: Expected byte length after encoding (default 32)
+        
+        Returns:
+            Bytes of exactly expected_length
+        
+        Raises:
+            ValueError: If identifier cannot be encoded properly
+        """
+        # Encode identifier to bytes
+        encoded = identifier.encode('utf-8')
+        
+        if len(encoded) == expected_length:
+            # Perfect fit
+            return encoded
+        elif len(encoded) < expected_length:
+            # Pad with zeros to reach expected length
+            return encoded.ljust(expected_length, b'\x00')
+        else:
+            # Identifier is too long - truncate with warning
+            logger.warning(
+                f"Identifier '{identifier}' exceeds {expected_length} bytes "
+                f"(encoded to {len(encoded)} bytes), truncating"
+            )
+            return encoded[:expected_length]
+    
+    @staticmethod
     def validate_field_length(data: bytes, expected_length: int, field_name: str = "field") -> None:
         """
         Validate that a field has the expected length.

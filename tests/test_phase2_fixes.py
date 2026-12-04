@@ -301,10 +301,10 @@ class TestAR3VerificationFailure_Step4(unittest.TestCase):
         m3_corrupted['AR3'] = b'\x00' * 32  # Invalid AR3
         
         # Step 4 with corrupted M3
-        result_m4 = self.orchestrator._uav_step4(self.uav, m3_corrupted, self.rsu.UID_k, m2)
+        m4_transmitted, m4_state = self.orchestrator._uav_step4(self.uav, m3_corrupted, self.rsu.UID_k, m2)
         
         # Verify no session key was derived
-        self.assertIsNone(result_m4.get('session_key'), 
+        self.assertIsNone(m4_state.get('session_key'), 
                          "No session key should be derived when AR3 verification fails")
 
 
@@ -342,7 +342,9 @@ class TestAuthenticationFailurePropagation(unittest.TestCase):
         wrong_vehicle_reg = self.ta.register_vehicle("wrong_vehicle", "password")
         wrong_a3_point = self.vehicle.crypto_ecc.point_from_compressed(wrong_vehicle_reg['A3'])
         
-        result = self.uav.verify_vehicle(m1, vehicle_A3_point=wrong_a3_point, timestamp_window=5.0)
+        # Register with wrong A3
+        self.uav.register_vehicle_credential(self.vehicle.vehicle_id, wrong_a3_point)
+        result = self.uav.verify_vehicle(m1, vehicle_id=self.vehicle.vehicle_id, timestamp_window=5.0)
         
         self.assertFalse(result, "Verification with wrong A3 should fail")
     

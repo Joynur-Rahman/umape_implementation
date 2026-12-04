@@ -256,6 +256,50 @@ class TrustedAuthority:
             'A4': A4,
             'A3': A3_compressed,
         }
+    
+    def distribute_vehicle_credential_to_uav(self, uav_id: str, vehicle_id: str) -> bool:
+        """
+        Distribute vehicle credential to UAV (TA-controlled).
+        
+        From paper: "TA sends {A3} to UAV for future computation"
+        
+        This method implements the TA's responsibility to control credential distribution,
+        ensuring the protocol follows the paper's model where TA is the trust anchor.
+        
+        Args:
+            uav_id: UAV identifier
+            vehicle_id: Vehicle identifier
+        
+        Returns:
+            True if distributed successfully, False if not found
+        """
+        logger.info(f"TA: Distributing vehicle {vehicle_id} credential to UAV {uav_id}")
+        
+        # Verify vehicle exists
+        if vehicle_id not in self.registered_vehicles:
+            logger.error(f"Vehicle {vehicle_id} not registered with TA")
+            return False
+        
+        # Verify UAV exists
+        if uav_id not in self.registered_uavs:
+            logger.error(f"UAV {uav_id} not registered with TA")
+            return False
+        
+        # Get vehicle's A3 credential
+        vehicle_data = self.registered_vehicles[vehicle_id]
+        A3_point = vehicle_data['A3_point']  # ECC point
+        
+        # Store in UAV's credential store (simulates TA sending credential)
+        uav_data = self.registered_uavs[uav_id]
+        if '_distributed_vehicle_credentials' not in uav_data:
+            uav_data['_distributed_vehicle_credentials'] = {}
+        
+        # Use canonical vehicle ID format (matches what UAV uses in register_vehicle_credential)
+        vehicle_id_bytes = vehicle_id.encode('utf-8').ljust(32, b'\x00')
+        uav_data['_distributed_vehicle_credentials'][vehicle_id_bytes] = A3_point
+        
+        logger.info(f"TA: Successfully distributed vehicle {vehicle_id} credential to UAV {uav_id}")
+        return True
 
 
 class Vehicle:
@@ -335,7 +379,7 @@ class Vehicle:
         
         # Compute AV2 = h(A4 || UID_k || T1)
         # Use canonical UID_k encoding: 32-byte padded (matches TA registration)
-        uav_id_bytes = uav_id.encode('utf-8').ljust(32, b'\x00')  # Canonical encoding
+        uav_id_bytes = self.serializer.canonical_identity(uav_id, 32)
         timestamp_bytes = self.serializer.pack_timestamp(timestamp)
         self.AV2 = self.crypto_hash.hash(self.A4, uav_id_bytes, timestamp_bytes)
         logger.info(f"  Computed AV2 = h(A4 || {uav_id} || T1)")
@@ -469,12 +513,21 @@ class UAV:
             
             # Look up vehicle's registered A3 credential from UAV's credential store
             # From paper: "TA sends {A3} to UAV for future computation"
+            # Check both: TA-distributed credentials (primary) and legacy registered_vehicles (backward compat)
             vehicle_id_bytes = vehicle_id.encode('utf-8').ljust(32, b'\x00')
-            if vehicle_id_bytes not in self.registered_vehicles:
-                logger.error(f"  Vehicle {vehicle_id} not registered with this UAV")
+            
+            vehicle_A3_point = None
+            if hasattr(self, '_distributed_vehicle_credentials') and vehicle_id_bytes in self._distributed_vehicle_credentials:
+                # First priority: TA-distributed credentials (new model)
+                vehicle_A3_point = self._distributed_vehicle_credentials[vehicle_id_bytes]
+                logger.info(f"  Retrieved TA-distributed A3 for vehicle {vehicle_id}")
+            elif vehicle_id_bytes in self.registered_vehicles:
+                # Fallback: legacy direct registration (for backward compatibility)
+                vehicle_A3_point = self.registered_vehicles[vehicle_id_bytes]
+                logger.info(f"  Retrieved registered A3 for vehicle {vehicle_id}")
+            else:
+                logger.error(f"  Vehicle {vehicle_id} not found in credential stores")
                 return False
-            vehicle_A3_point = self.registered_vehicles[vehicle_id_bytes]
-            logger.info(f"  Retrieved registered A3 for vehicle {vehicle_id}")
             
             # Verify equation: AV3·G = AV2·AV1 + A3
             # CRITICAL: This is the core vehicle authentication check
@@ -836,10 +889,22 @@ class ProtocolOrchestrator:
         }
         
         try:
-            # Register vehicle credentials with UAV (from paper: TA sends A3 to UAV)
-            # This establishes the distributed credential model per paper specification
-            uav.register_vehicle_credential(vehicle.vehicle_id, vehicle.A3_point)
-            logger.info(f"Registered vehicle {vehicle.vehicle_id} credential with UAV {uav_id}")
+            # Distribute vehicle credential through TA (TA-controlled model per paper)
+            # From paper: "TA sends {A3} to UAV for future computation"
+            if not ta.distribute_vehicle_credential_to_uav(uav_id, vehicle.vehicle_id):
+                result['errors'].append("TA: Failed to distribute vehicle credential to UAV")
+                logger.error(f"Failed to distribute vehicle credential from TA")
+                return result
+            logger.info(f"Distributed vehicle {vehicle.vehicle_id} credential from TA to UAV {uav_id}")
+            
+            # Sync distributed credentials to UAV instance for verification
+            # The TA stores credentials in registered_uavs, but the UAV object instance
+            # needs to access them directly for Step 2a verification
+            if uav_id in ta.registered_uavs:
+                ta_uav_data = ta.registered_uavs[uav_id]
+                if '_distributed_vehicle_credentials' in ta_uav_data:
+                    uav._distributed_vehicle_credentials = ta_uav_data['_distributed_vehicle_credentials']
+                    logger.debug(f"Synced distributed credentials to UAV instance {uav_id}")
             
             # Step 1: Vehicle initiates
             logger.info("--- STEP 1: Vehicle Initiates ---")
@@ -908,6 +973,12 @@ class ProtocolOrchestrator:
             m4_transmitted, m4_state = self._uav_step4(uav, m3, rsu.UID_k, m2, timestamp_window)
             result['timings']['step4'] = time.time() - start
             
+            # FAILURE HANDLING: Check if Step 4 succeeded before accessing M4 fields
+            if m4_state.get('session_key') is None:
+                result['errors'].append("Step 4: Failed to derive session key (AR3 verification or key derivation failed)")
+                logger.error("Step 4 failed - cannot proceed to Step 5")
+                return result
+            
             # M4 transmitted format validation (exactly 4 paper-specified fields)
             result['messages']['M4_transmitted'] = {
                 'AR1_size': len(m4_transmitted['AR1']),
@@ -923,7 +994,7 @@ class ProtocolOrchestrator:
             logger.info("--- STEP 5: Vehicle Finalizes ---")
             start = time.time()
             m5_success, vehicle_key = self._vehicle_step5(
-                vehicle, m4_transmitted, m4_state, timestamp_window
+                vehicle, m4_transmitted, timestamp_window
             )
             result['timings']['step5'] = time.time() - start
             result['vehicle_key'] = vehicle_key.hex() if vehicle_key else None
@@ -1001,7 +1072,7 @@ class ProtocolOrchestrator:
                 logger.error(f"  AUTHENTICATION FAILED: M3 timestamp stale")
                 logger.error(f"    Time diff: {abs(current_time - timestamp3):.1f}s exceeds {timestamp_window}s window")
                 logger.error(f"  Stopping authentication - M3 replay detected")
-                return {'session_key': None}
+                return {'session_key': None}, {}
             logger.info(f"  M3 timestamp valid")
             
             # Compute AR'₂ = a2 * AR1 (point multiplication)
@@ -1019,7 +1090,7 @@ class ProtocolOrchestrator:
                 logger.error(f"    Received: {AR3.hex()[:32]}...")
                 logger.error(f"    Expected: {AR3_expected.hex()[:32]}...")
                 logger.error(f"  Stopping authentication - RSU challenge verification failed")
-                return {'session_key': None}  # STOP PROTOCOL - don't derive key
+                return {'session_key': None}, {}  # STOP PROTOCOL - don't derive key
             else:
                 logger.info(f"  ✓ AR3 verification passed")
             
@@ -1066,14 +1137,13 @@ class ProtocolOrchestrator:
         self,
         vehicle: Vehicle,
         m4_transmitted: Dict,
-        m4_state: Dict,
         timestamp_window: float = 5.0
     ) -> Tuple[bool, Optional[bytes]]:
         """
         Step 5: Vehicle finalizes and derives session key.
         
         From paper:
-        1. Receive M4 = {AR1, AR3, AR4, AU4, T4}
+        1. Receive M4 = {AR1, AU1, AU4, T4}
         2. Compute AR'₄ = a1 * AR1 (point multiplication)
         3. Compute SK_V = h(UID_k || a1 * AU1 || AR'₄)
         4. Compute AU'₄ = h(SK_V || UID_k || T4)
@@ -1083,7 +1153,6 @@ class ProtocolOrchestrator:
         Args:
             vehicle: Vehicle instance
             m4_transmitted: Message M4 from UAV (transmitted format: {AR1, AU1, AU4, T4})
-            m4_state: Internal state from Step 4 (session_key, AR3, AR4, UID_k)
             timestamp_window: Allowed timestamp window
             
         Returns:
@@ -1105,14 +1174,10 @@ class ProtocolOrchestrator:
             AU4 = m4_transmitted['AU4']
             
             # Vehicle tracks UID_k from its own protocol state (Step 1)
-            # Vehicle does NOT depend on M4 for UID_k (matches paper model)
+            # Vehicle does NOT depend on m4_state for UID_k (matches paper model)
             if not hasattr(vehicle, 'current_uav_id'):
                 logger.error(f"  Vehicle missing UAV ID from Step 1 state")
                 return False, None
-            
-            # From internal state: AR4, UID_k (for reference comparison only)
-            AR4_bytes = m4_state.get('AR4')
-            UID_k_expected = m4_state.get('UID_k')
             
             # Compute AR'₄ = a1 * AR1 (point multiplication)
             AR4_prime_point = vehicle.crypto_ecc.scalar_mult_point(vehicle.a1, AR1_point)
