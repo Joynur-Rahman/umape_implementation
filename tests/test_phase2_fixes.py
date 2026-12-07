@@ -45,7 +45,7 @@ class TestVehicleAuthentication_Step2a(unittest.TestCase):
         self.uav = UAV(self.uav_id, self.ta.registered_uavs[self.uav_id])
         
         # Register vehicle credential with UAV (paper model: TA sends A3 to UAV)
-        self.uav.register_vehicle_credential(self.vehicle_id, self.vehicle.A3_point)
+        self.uav.register_vehicle_credential(self.vehicle_id, self.ta.registered_vehicles[self.vehicle_id]['A3_point'])
     
     def test_valid_vehicle_message_passes_equation(self):
         """Test that correctly generated vehicle message passes equation verification."""
@@ -107,7 +107,7 @@ class TestVehicleAuthentication_Step2a(unittest.TestCase):
         AV1_point = crypto.point_from_compressed(m1['AV1'])
         AV2_scalar = serializer.bytes_to_int(m1['AV2'])
         AV3_scalar = serializer.bytes_to_int(m1['AV3'])
-        A3_point = self.vehicle.A3_point
+        A3_point = self.ta.registered_vehicles[self.vehicle_id]['A3_point']
         
         # Compute LHS: AV3·G
         lhs_point = crypto.scalar_mult_base_point(AV3_scalar)
@@ -125,114 +125,128 @@ class TestVehicleAuthentication_Step2a(unittest.TestCase):
 
 
 class TestUAVAuthentication_Step3a(unittest.TestCase):
-    """
-    Test UAV Authentication Equation (Step 3a)
-    
-    CRITICAL EQUATION: AU3 = h(A2 || b || T2)
-    
-    Tests that RSU correctly verifies this equation.
-    """
-    
+    """Test the paper's RSU-side UAV authentication equations."""
+
     def setUp(self):
-        """Setup TA and register entities."""
         self.ta = TrustedAuthority()
         self.ta.setup_phase()
-        
+
         self.rsu_id = "rsu_001"
         self.uav_id = "uav_001"
-        
+
         self.ta.register_rsu(self.rsu_id)
         self.ta.register_uav(self.uav_id, self.rsu_id)
-        
-        self.rsu = RSU(self.rsu_id, self.ta.registered_rsus[self.rsu_id], registered_uavs={})
-        self.rsu.set_shared_b(self.ta.registered_uavs[self.uav_id]['b'])
-        self.rsu.register_uav(self.ta.registered_uavs[self.uav_id]['UID_k'], self.ta.registered_uavs[self.uav_id]['A2'])
-        
-        self.uav = UAV(self.uav_id, self.ta.registered_uavs[self.uav_id])
-    
-    def test_valid_uav_message_passes_equation(self):
-        """Test that correctly generated UAV message passes equation verification."""
-        # Create dummy M1
+
+        self.uav_data = self.ta.registered_uavs[self.uav_id]
+        self.rsu_data = self.ta.registered_rsus[self.rsu_id]
+
+        self.rsu = RSU(
+            self.rsu_id,
+            self.rsu_data,
+            registered_uavs={}
+        )
+        self.rsu.set_shared_b(self.uav_data['b'])
+
+        self.uav = UAV(self.uav_id, self.uav_data)
+
+    def create_m2(self):
         vehicle_id = "vehicle_001"
-        vehicle_reg = self.ta.register_vehicle(vehicle_id, "password")
-        vehicle = Vehicle(vehicle_id, "password", vehicle_reg)
+        vehicle_reg = self.ta.register_vehicle(
+            vehicle_id, "password"
+        )
+        vehicle = Vehicle(
+            vehicle_id, "password", vehicle_reg
+        )
         m1 = vehicle.initiate_authentication(self.uav_id)
-        
-        # Create M2
-        m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
-        
-        # Verify AU3 equation
-        result = self.rsu.verify_uav(m2, timestamp_window=5.0)
-        
-        self.assertTrue(result, "Valid UAV message should pass authentication equation")
-    
-    def test_modified_au3_fails_equation(self):
-        """Test that modified AU3 fails equation verification."""
-        # Create dummy M1 and M2
-        vehicle_id = "vehicle_001"
-        vehicle_reg = self.ta.register_vehicle(vehicle_id, "password")
-        vehicle = Vehicle(vehicle_id, "password", vehicle_reg)
-        m1 = vehicle.initiate_authentication(self.uav_id)
-        m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
-        
-        # Modify AU3
-        modified_m2 = m2.copy()
-        modified_m2['AU3'] = b'\x00' * 32
-        
-        # Verify should fail
-        result = self.rsu.verify_uav(modified_m2, timestamp_window=5.0)
-        
-        self.assertFalse(result, "Modified AU3 should fail authentication equation")
-    
-    def test_modified_au2_fails_equation(self):
-        """Test that modified AU2 (which affects UID_k recovery) fails verification."""
-        # Create dummy M1 and M2
-        vehicle_id = "vehicle_001"
-        vehicle_reg = self.ta.register_vehicle(vehicle_id, "password")
-        vehicle = Vehicle(vehicle_id, "password", vehicle_reg)
-        m1 = vehicle.initiate_authentication(self.uav_id)
-        m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
-        
-        # Modify AU2 (this will cause wrong UID_k recovery)
-        modified_m2 = m2.copy()
-        modified_m2['AU2'] = b'\x00' * 32
-        
-        # Verify should fail (UID_k not in registered_uavs)
-        result = self.rsu.verify_uav(modified_m2, timestamp_window=5.0)
-        
-        self.assertFalse(result, "Modified AU2 should cause verification failure")
-    
-    def test_equation_au3_equals_hash_a2_b_t2(self):
-        """Test the mathematical identity: AU3 = h(A2 || b || T2)."""
-        # Create dummy M1 and M2
-        vehicle_id = "vehicle_001"
-        vehicle_reg = self.ta.register_vehicle(vehicle_id, "password")
-        vehicle = Vehicle(vehicle_id, "password", vehicle_reg)
-        m1 = vehicle.initiate_authentication(self.uav_id)
-        m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
-        
-        from crypto_hash import UMAPEHash
-        serializer = UMAPESerializer()
-        hash_obj = UMAPEHash()
-        
-        # Get values
-        A2_registered = self.ta.registered_uavs[self.uav_id]['A2']
-        b = self.ta.registered_uavs[self.uav_id]['b']
-        b_bytes = serializer.int_to_bytes(b)
-        t2 = m2['timestamp']
-        t2_bytes = serializer.pack_timestamp(t2)
-        
-        # Recompute AU3
-        AU3_computed = hash_obj.hash(A2_registered, b_bytes, t2_bytes)
-        
-        # Verify equality
-        self.assertEqual(
-            m2['AU3'],
-            AU3_computed,
-            "Authentication equation AU3 = h(A2 || b || T2) should hold"
+        return self.uav.forward_to_rsu(m1, self.rsu_id)
+
+    def test_valid_uav_message_passes(self):
+        """Valid M2 must pass RSU authentication."""
+        m2 = self.create_m2()
+
+        result = self.rsu.verify_uav(
+            m2, timestamp_window=5.0
         )
 
+        self.assertTrue(result)
 
+    def test_rsu_verifies_without_stored_a2(self):
+        """RSU must authenticate using A1 and b, not stored A2."""
+        self.assertEqual(self.rsu.registered_uavs, {})
+
+        m2 = self.create_m2()
+
+        result = self.rsu.verify_uav(
+            m2, timestamp_window=5.0
+        )
+
+        self.assertTrue(result)
+
+    def test_modified_au3_fails(self):
+        """Modified AU3 must fail authentication."""
+        m2 = self.create_m2()
+        modified_m2 = m2.copy()
+        modified_m2['AU3'] = b'\x00' * 32
+
+        result = self.rsu.verify_uav(
+            modified_m2, timestamp_window=5.0
+        )
+
+        self.assertFalse(result)
+
+    def test_modified_au2_fails(self):
+        """Modified AU2 must cause the AU3 verification to fail."""
+        m2 = self.create_m2()
+        modified_m2 = m2.copy()
+
+        modified_m2['AU2'] = (
+            bytes([modified_m2['AU2'][0] ^ 0x01])
+            + modified_m2['AU2'][1:]
+        )
+
+        result = self.rsu.verify_uav(
+            modified_m2, timestamp_window=5.0
+        )
+
+        self.assertFalse(result)
+
+    def test_paper_au3_equation(self):
+        """
+        Verify:
+        A2' = h(UID_k || A1 || b)
+        AU3 = h(A2' || b || T2)
+        """
+        m2 = self.create_m2()
+
+        serializer = UMAPESerializer()
+        hash_obj = UMAPEHash()
+
+        uid_k = self.uav_data['UID_k']
+        a1 = self.rsu_data['A1']
+        b_bytes = serializer.int_to_bytes(
+            self.uav_data['b']
+        )
+        t2_bytes = serializer.pack_timestamp(
+            m2['timestamp']
+        )
+
+        a2_recomputed = hash_obj.hash(
+            uid_k,
+            a1,
+            b_bytes
+        )
+
+        au3_expected = hash_obj.hash(
+            a2_recomputed,
+            b_bytes,
+            t2_bytes
+        )
+
+        self.assertEqual(
+            m2['AU3'],
+            au3_expected,
+            "AU3 must match the paper's recomputed A2' equation"
+        )
 class TestAR3VerificationFailure_Step4(unittest.TestCase):
     """
     Test AR3 Verification Failure Handling (Step 4)
@@ -288,7 +302,7 @@ class TestAR3VerificationFailure_Step4(unittest.TestCase):
         m1 = self.vehicle.initiate_authentication(self.uav_id)
         
         # Step 2 - register credential first
-        self.uav.register_vehicle_credential(self.vehicle.vehicle_id, self.vehicle.A3_point)
+        self.uav.register_vehicle_credential(self.vehicle.vehicle_id, self.ta.registered_vehicles[self.vehicle.vehicle_id]['A3_point'])
         self.uav.verify_vehicle(m1, vehicle_id=self.vehicle.vehicle_id)
         m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
         
@@ -340,7 +354,7 @@ class TestAuthenticationFailurePropagation(unittest.TestCase):
         
         # Try to verify with WRONG A3 point (use different vehicle's A3)
         wrong_vehicle_reg = self.ta.register_vehicle("wrong_vehicle", "password")
-        wrong_a3_point = self.vehicle.crypto_ecc.point_from_compressed(wrong_vehicle_reg['A3'])
+        wrong_a3_point = self.ta.registered_vehicles['wrong_vehicle']['A3_point']
         
         # Register with wrong A3
         self.uav.register_vehicle_credential(self.vehicle.vehicle_id, wrong_a3_point)
@@ -348,19 +362,29 @@ class TestAuthenticationFailurePropagation(unittest.TestCase):
         
         self.assertFalse(result, "Verification with wrong A3 should fail")
     
-    def test_failed_uav_verification_stops_protocol(self):
-        """Test that failed Step 3a verification stops the protocol."""
-        m1 = self.vehicle.initiate_authentication(self.uav_id)
-        m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
-        
-        # Create new RSU with NO registered UAVs
-        rsu_no_uavs = RSU(self.rsu_id, self.ta.registered_rsus[self.rsu_id], registered_uavs={})
-        rsu_no_uavs.set_shared_b(self.ta.registered_uavs[self.uav_id]['b'])
-        
-        # Verification should fail because UAV not registered
-        result = rsu_no_uavs.verify_uav(m2)
-        
-        self.assertFalse(result, "Verification without registered UAV should fail")
+    def test_uav_verification_without_stored_registration(self):
+    	"""RSU should verify UAV using A1 and b without stored A2."""
+    	m1 = self.vehicle.initiate_authentication(self.uav_id)
+    	m2 = self.uav.forward_to_rsu(m1, self.rsu_id)
+
+    	# Create RSU without stored UAV registration
+    	rsu_no_uavs = RSU(
+        	self.rsu_id,
+        	self.ta.registered_rsus[self.rsu_id],
+        	registered_uavs={}
+    	)
+    	rsu_no_uavs.set_shared_b(
+        	self.ta.registered_uavs[self.uav_id]['b']
+    	)
+
+    	result = rsu_no_uavs.verify_uav(
+        	m2, timestamp_window=5.0
+    	)
+
+    	self.assertTrue(
+        	result,
+        	"RSU should verify UAV using A1 and b without stored A2"
+    	)
 
 
 if __name__ == '__main__':

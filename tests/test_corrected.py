@@ -149,23 +149,30 @@ class TestRegistration(unittest.TestCase):
         self.assertIn(uav_id, self.ta.registered_uavs)
     
     def test_vehicle_registration(self):
-        """Test Vehicle registration with ECC point A3."""
+        """Test Vehicle registration: TA retains A3, Vehicle receives only c and A4."""
         vehicle_id = "vehicle_001"
         password = "secure_password_123"
-        
+
         result = self.ta.register_vehicle(vehicle_id, password)
-        
-        # Verify result contains c, A4, A3
+
+        # Verify Vehicle-facing registration response
         self.assertIn('c', result)
         self.assertIn('A4', result)
-        self.assertIn('A3', result)
-        
+        self.assertNotIn('A3', result)
+
         self.assertEqual(len(result['c']), 32, "c should be 32 bytes")
-        self.assertEqual(len(result['A4']), 32, "A4 should be 32-byte hash")
-        self.assertEqual(len(result['A3']), 33, "A3 should be 33-byte compressed point")
-        
-        # Verify Vehicle stored
+        self.assertEqual(len(result['A4']), 32, "A4 should be a 32-byte hash")
+
+        # Verify TA retains A3 internally for UAV distribution
         self.assertIn(vehicle_id, self.ta.registered_vehicles)
+        vehicle_data = self.ta.registered_vehicles[vehicle_id]
+        self.assertIn('A3_point', vehicle_data)
+        self.assertIn('A3_compressed', vehicle_data)
+        self.assertEqual(
+            len(vehicle_data['A3_compressed']),
+            33,
+            "A3 should be a 33-byte compressed ECC point"
+        )
 
 
 class TestProtocolMessages(unittest.TestCase):
@@ -331,7 +338,6 @@ class TestSessionKeyAgreement(unittest.TestCase):
         vehicle2 = Vehicle(vehicle_id, "password", {
             'c': vehicle_reg['c_bytes'],
             'A4': vehicle_reg['A4'],
-            'A3': vehicle_reg['A3_compressed'],
         })
         uav2 = UAV(uav_id, self.ta.registered_uavs[uav_id])
         rsu2 = RSU(rsu_id, self.ta.registered_rsus[rsu_id])
@@ -375,7 +381,10 @@ class TestAttackScenarios(unittest.TestCase):
     def test_timestamp_replay_detection(self):
         """Test that old timestamps are rejected."""
         # Register vehicle credential with UAV first (paper model)
-        self.uav.register_vehicle_credential(self.vehicle.vehicle_id, self.vehicle.A3_point)
+        self.uav.register_vehicle_credential(
+        	self.vehicle.vehicle_id,
+        	self.ta.registered_vehicles[self.vehicle.vehicle_id]['A3_point']
+        )
         
         m1 = self.vehicle.initiate_authentication("uav_001")
         

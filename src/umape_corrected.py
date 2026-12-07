@@ -201,7 +201,7 @@ class TrustedAuthority:
         2. TA generates random c ∈ Z_q
         3. TA computes A3 = c * G (ECC point multiplication)
         4. TA computes A4 = h(V_ID_i || V_PW_i || s)
-        5. TA sends {c, A4, A3} to Vehicle
+        5. TA sends {c, A4} to Vehicle and distributes {A3} to UAV
         
         Args:
             vehicle_id: Vehicle identifier
@@ -252,7 +252,6 @@ class TrustedAuthority:
         return {
             'c': c_bytes,
             'A4': A4,
-            'A3': A3_compressed,
         }
     
     def distribute_vehicle_credential_to_uav(self, uav_id: str, vehicle_id: str) -> bool:
@@ -316,7 +315,7 @@ class Vehicle:
         Args:
             vehicle_id: Vehicle identifier
             password: Vehicle password
-            registration_data: From TA registration {c, A4, A3}
+            registration_data: From TA registration {c, A4}
         """
         self.vehicle_id = vehicle_id
         self.password = password
@@ -326,12 +325,9 @@ class Vehicle:
         self.crypto_hash = UMAPEHash()
         self.serializer = UMAPESerializer()
         
-        # Registration data
+        # Registration data received from TA
         self.c = self.serializer.bytes_to_int(registration_data['c'])
         self.A4 = registration_data['A4']
-        self.A3_compressed = registration_data['A3']
-        self.A3_point = self.crypto_ecc.point_from_compressed(self.A3_compressed)
-        
         # Protocol state
         self.a1 = None  # Private scalar for this session
         self.AV1_point = None  # a1 * G
@@ -628,185 +624,238 @@ class UAV:
 class RSU:
     """
     RSU (Road Side Unit) entity in UMAPE protocol.
-    
+
     Responsible for:
     - Verifying UAV (Step 3a)
     - Forwarding challenge to UAV (Step 3b)
     """
-    
-    def __init__(self, rsu_id: str, registration_data: Dict, registered_uavs: Dict = None):
+
+    def __init__(self, rsu_id: str, registration_data: Dict,
+                 registered_uavs: Dict = None):
         """
         Initialize RSU.
-        
+
         Args:
             rsu_id: RSU identifier
             registration_data: From TA registration {A1}
-            registered_uavs: Optional dict of {uid_k_bytes: A2_hash} for UAV verification
-                            If provided, RSU can verify AU3 by looking up A2 by UID_k
+            registered_uavs: Retained for compatibility.
+                             Verification recomputes A2' using A1 and b.
         """
         self.rsu_id = rsu_id
-        
+
         # Crypto modules
         self.crypto_ecc = UMAPEECCCrypto()
         self.crypto_hash = UMAPEHash()
         self.serializer = UMAPESerializer()
-        
+
         # Registration data
         self.A1 = registration_data['A1']
-        self.b = None  # Received from TA during UAV registration
-        
-        # Optional: Registered UAVs - for verification
-        # Maps UID_k (bytes) to A2 (hash) for fast lookup
+        self.b = None
+
+        # Retained for compatibility with existing callers.
+        # Not used for UAV authentication.
         self.registered_uavs = registered_uavs or {}
-        
+
         # Protocol state
-        self.UID_k = None  # Extracted from AU2
+        self.UID_k = None
         self.AU2 = None
         self.AU1_point = None
         self.AV1_point = None
-        
-        self.a3 = None  # Private scalar for this session
-        self.AR1_point = None  # a3 * G
-        
+
+        self.a3 = None
+        self.AR1_point = None
+
         logger.info(f"RSU {rsu_id} initialized")
-    
+
     def set_shared_b(self, b: int):
         """Store the shared value b from TA."""
         self.b = b
-    
+
     def register_uav(self, uav_id: bytes, a2_hash: bytes):
         """
-        Register a UAV with this RSU (called after TA registration).
-        
-        Args:
-            uav_id: UAV identifier (bytes)
-            a2_hash: A2 hash value for this UAV
+        Retained for compatibility with existing registration code.
+
+        The RSU authentication procedure does not depend on stored A2.
         """
         self.registered_uavs[uav_id] = a2_hash
-        logger.debug(f"RSU registered UAV {uav_id.hex()[:16]}... with A2")
+        logger.debug(
+            f"RSU registered UAV {uav_id.hex()[:16]}..."
+        )
 
-    
-    def verify_uav(self, m2: Dict, timestamp_window: float = 5.0) -> bool:
+    def verify_uav(self, m2: Dict,
+                   timestamp_window: float = 5.0) -> bool:
         """
         Step 3a: RSU verifies UAV message M2.
-        
-        From paper:
-        1. Check timestamp freshness
-        2. Extract UID_k = AU2 ⊕ b
-        3. Verify AU3 = h(A'2 || b || T2) where A'2 is registered value
-        
-        CRITICAL AUTHENTICATION EQUATION:
-          Checks that UAV's message M2 is correctly signed with UAV's secret
-          
-        Args:
-            m2: Message M2 from UAV
-            timestamp_window: Allowed timestamp window
-            
+
+        Paper equations:
+        1. Check timestamp freshness.
+        2. Extract UID_k = AU2 XOR b.
+        3. Recompute A2' = h(UID_k || A1 || b).
+        4. Verify AU3 = h(A2' || b || T2).
+
         Returns:
-            True if verification succeeds
+            True if verification succeeds, False otherwise.
         """
         logger.info(f"RSU {self.rsu_id} Step 3a: Verify UAV")
-        
+
         try:
-            # Check timestamp
+            # Step 1: Check timestamp freshness
             current_time = time.time()
+
             if abs(current_time - m2['timestamp']) > timestamp_window:
-                logger.warning(f"  Timestamp check failed")
+                logger.warning("  Timestamp check failed")
                 return False
-            logger.info(f"  Timestamp valid")
-            
-            # Extract UID_k = AU2 ⊕ b
+
+            logger.info("  Timestamp valid")
+
+            # Step 2: Check that RSU has received b from TA
             if self.b is None:
-                logger.error(f"  RSU has not received b from TA")
+                logger.error("  RSU has not received b from TA")
                 return False
-            
+
             b_bytes = self.serializer.int_to_bytes(self.b)
-            self.UID_k = self.serializer.xor(m2['AU2'], b_bytes)
+
+            # Recover UID_k = AU2 XOR b
+            self.UID_k = self.serializer.xor(
+                m2['AU2'],
+                b_bytes
+            )
+
             self.AU2 = m2['AU2']
-            self.AU1_point = self.crypto_ecc.point_from_compressed(m2['AU1'])
-            self.AV1_point = self.crypto_ecc.point_from_compressed(m2['AV1'])
-            logger.info(f"  Extracted UID_k = AU2 ⊕ b")
-            
-            # Verify AU3 = h(A'2 || b || T2) - CRITICAL AUTHENTICATION EQUATION
-            # Paper requires: Verify AU3 against stored A2 for this UAV
-            
-            logger.info(f"  Verifying equation: AU3 = h(A2 || b || T2)")
-            
-            # Look up registered A2 for this UAV
-            if self.UID_k not in self.registered_uavs:
-                logger.error(f"  UAV {self.UID_k.hex()[:16]}... not registered with this RSU")
-                return False
-            
-            A2_registered = self.registered_uavs[self.UID_k]
-            logger.debug(f"  Found registered A2 for UID_k")
-            
-            # Recompute AU3' = h(A2 || b || T2) using registered A2
-            timestamp_bytes = self.serializer.pack_timestamp(m2['timestamp'])
-            AU3_expected = self.crypto_hash.hash(A2_registered, b_bytes, timestamp_bytes)
-            logger.debug(f"  Computed AU3' = h(A2 || b || T2)")
-            
-            # Verify AU3 (from message) == AU3'
+
+            self.AU1_point = self.crypto_ecc.point_from_compressed(
+                m2['AU1']
+            )
+
+            self.AV1_point = self.crypto_ecc.point_from_compressed(
+                m2['AV1']
+            )
+
+            logger.info("  Extracted UID_k = AU2 XOR b")
+
+            # Step 3: Recompute A2' = h(UID_k || A1 || b)
+            A2_computed = self.crypto_hash.hash(
+                self.UID_k,
+                self.A1,
+                b_bytes
+            )
+
+            logger.info("  Recomputed A2' = h(UID_k || A1 || b)")
+
+            # Step 4: Verify AU3 = h(A2' || b || T2)
+            timestamp_bytes = self.serializer.pack_timestamp(
+                m2['timestamp']
+            )
+
+            AU3_expected = self.crypto_hash.hash(
+                A2_computed,
+                b_bytes,
+                timestamp_bytes
+            )
+
             AU3_received = m2['AU3']
+
             if AU3_received != AU3_expected:
-                logger.error(f"  AUTHENTICATION FAILED: AU3 mismatch")
-                logger.error(f"    Received: {AU3_received.hex()[:32]}...")
-                logger.error(f"    Expected: {AU3_expected.hex()[:32]}...")
+                logger.error(
+                    "  AUTHENTICATION FAILED: AU3 mismatch"
+                )
+                logger.error(
+                    f"    Received: {AU3_received.hex()[:32]}..."
+                )
+                logger.error(
+                    f"    Expected: {AU3_expected.hex()[:32]}..."
+                )
                 return False
-            
-            logger.info(f"  ✓ UAV authentication equation verified")
-            logger.info(f"  AU3 = h(A2 || b || T2) ✓")
+
+            logger.info(
+                "  A2' = h(UID_k || A1 || b) verified"
+            )
+            logger.info(
+                "  AU3 = h(A2' || b || T2) verified"
+            )
+
+            logger.info("  UAV authentication successful")
+
             return True
-            
+
         except Exception as e:
-            logger.error(f"  Verification failed: {e}")
+            logger.error(
+                f"  Verification failed: {e}",
+                exc_info=True
+            )
             return False
-    
+
     def forward_to_uav(self, m2: Dict) -> Dict:
         """
         Step 3b: RSU forwards challenge to UAV.
-        
+
         From paper:
-        1. Generate random a3 ∈ Z_q
-        2. Compute AR1 = a3 * G (ECC point)
-        3. Compute AR2 = a3 * AU1 (point multiplication)
-        4. Compute AR3 = h(UID_k || AR2 || T3)
-        5. Compute AR4 = a3 * AV1 (point multiplication)
-        6. Send M3 = {AR1, AR3, AR4, T3}
-        
+        1. Generate random a3 in Z_q.
+        2. Compute AR1 = a3 * G.
+        3. Compute AR2 = a3 * AU1.
+        4. Compute AR3 = h(UID_k || AR2 || T3).
+        5. Compute AR4 = a3 * AV1.
+        6. Send M3 = {AR1, AR3, AR4, T3}.
+
         Args:
-            m2: Message M2 from UAV (for extraction)
-            
+            m2: Message M2 from UAV.
+
         Returns:
-            Message M3
+            Message M3.
         """
-        logger.info(f"RSU {self.rsu_id} Step 3b: Forward to UAV")
-        
+        logger.info(
+            f"RSU {self.rsu_id} Step 3b: Forward to UAV"
+        )
+
         timestamp = time.time()
-        
-        # Generate random a3 ∈ Z_q
+
+        # Generate random a3
         self.a3 = self.crypto_ecc.generate_scalar()
-        logger.info(f"  Generated random a3")
-        
-        # Compute AR1 = a3 * G (REAL ECC point multiplication)
-        self.AR1_point = self.crypto_ecc.scalar_mult_base_point(self.a3)
+
+        logger.info("  Generated random a3")
+
+        # Compute AR1 = a3 * G
+        self.AR1_point = (
+            self.crypto_ecc.scalar_mult_base_point(self.a3)
+        )
+
         AR1_compressed = self.AR1_point.compressed_bytes
-        logger.info(f"  Computed AR1 = a3 * G")
-        
-        # Compute AR2 = a3 * AU1 (REAL ECC point multiplication)
-        AR2_point = self.crypto_ecc.scalar_mult_point(self.a3, self.AU1_point)
+
+        logger.info("  Computed AR1 = a3 * G")
+
+        # Compute AR2 = a3 * AU1
+        AR2_point = self.crypto_ecc.scalar_mult_point(
+            self.a3,
+            self.AU1_point
+        )
+
         AR2_bytes = AR2_point.compressed_bytes
-        logger.info(f"  Computed AR2 = a3 * AU1 (point multiplication)")
-        
+
+        logger.info("  Computed AR2 = a3 * AU1")
+
         # Compute AR3 = h(UID_k || AR2 || T3)
-        timestamp_bytes = self.serializer.pack_timestamp(timestamp)
-        AR3 = self.crypto_hash.hash(self.UID_k, AR2_bytes, timestamp_bytes)
-        logger.info(f"  Computed AR3 = h(UID_k || AR2 || T3)")
-        
-        # Compute AR4 = a3 * AV1 (REAL ECC point multiplication)
-        AR4_point = self.crypto_ecc.scalar_mult_point(self.a3, self.AV1_point)
+        timestamp_bytes = self.serializer.pack_timestamp(
+            timestamp
+        )
+
+        AR3 = self.crypto_hash.hash(
+            self.UID_k,
+            AR2_bytes,
+            timestamp_bytes
+        )
+
+        logger.info("  Computed AR3 = h(UID_k || AR2 || T3)")
+
+        # Compute AR4 = a3 * AV1
+        AR4_point = self.crypto_ecc.scalar_mult_point(
+            self.a3,
+            self.AV1_point
+        )
+
         AR4_bytes = AR4_point.compressed_bytes
-        logger.info(f"  Computed AR4 = a3 * AV1 (point multiplication)")
-        
+
+        logger.info("  Computed AR4 = a3 * AV1")
+
         # Create M3
         m3 = {
             'AR1': AR1_compressed,
@@ -815,10 +864,10 @@ class RSU:
             'timestamp': timestamp,
             'rsu_id': self.rsu_id,
         }
-        
-        logger.info(f"  M3 created")
-        return m3
 
+        logger.info("  M3 created")
+
+        return m3
 
 class ProtocolOrchestrator:
     """
