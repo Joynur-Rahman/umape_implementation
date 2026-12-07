@@ -1,0 +1,36 @@
+{
+    "number_of_runs": 30,
+    "total_messages_sent": 120,
+    "total_messages_received": 120,
+    "total_payload_matches": 120,
+    "overall_pdr_percent": 100.0,
+    "overall_payload_integrity_percent": 100.0,
+    "message_delay_ms": {
+        "mean": 6.999833333333333,
+        "std_dev": 3.1328782195251943,
+        "min": 1.1145,
+        "max": 12.9205,
+        "median": 7.2545
+    },
+    "run_average_delay_ms": {
+        "mean": 6.999833333333333,
+        "std_dev": 1.7200968964954657,
+        "min": 3.4114999999999998,
+        "max": 10.2265,
+        "median": 7.019
+    },
+    "throughput_mbps": {
+        "mean": 0.0006060783,
+        "std_dev": 3.304278469938158e-07,
+        "min": 0.000605626,
+        "max": 0.000606554,
+        "median": 0.0006060915
+    },
+    "measurement_duration_seconds": {
+        "mean": 6.005822666666667,
+        "std_dev": 0.003274332712575796,
+        "min": 6.00111,
+        "max": 6.01031,
+        "median": 6.0056899999999995
+    }
+}

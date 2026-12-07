@@ -1,0 +1,5 @@
+Message,Sender,Receiver,SizeBytes,Sent,Received,PayloadMatch,DelayMs
+M1,Vehicle,UAV,105,1,1,1,8.4165
+M2,UAV,RSU,138,1,1,1,8.8205
+M3,RSU,UAV,106,1,1,1,9.1545
+M4,UAV,Vehicle,106,1,1,1,10.2945

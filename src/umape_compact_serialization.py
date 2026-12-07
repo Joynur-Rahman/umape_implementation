@@ -8,7 +8,6 @@ class UMAPECompactSerializer:
     Format:
     - Raw cryptographic fields in fixed order
     - Timestamp encoded as an 8-byte network-order double
-    - No JSON keys or local identity metadata
     """
 
     SCHEMAS = {
@@ -18,18 +17,38 @@ class UMAPECompactSerializer:
         "M4": ("AR1", "AU1", "AU4"),
     }
 
+    FIELD_LENGTHS = {
+        "M1": (33, 32, 32),
+        "M2": (33, 33, 32, 32),
+        "M3": (33, 32, 33),
+        "M4": (33, 33, 32),
+    }
+
+    TIMESTAMP_LENGTH = 8
+
     @classmethod
     def pack(cls, message_name, message):
+
         if message_name not in cls.SCHEMAS:
             raise ValueError(f"Unknown message: {message_name}")
 
         output = bytearray()
 
-        for field in cls.SCHEMAS[message_name]:
+        fields = cls.SCHEMAS[message_name]
+        lengths = cls.FIELD_LENGTHS[message_name]
+
+        for field, expected_length in zip(fields, lengths):
+
             value = message.get(field)
 
             if not isinstance(value, bytes):
                 raise TypeError(f"{field} must be bytes")
+
+            if len(value) != expected_length:
+                raise ValueError(
+                    f"{field}: expected {expected_length} bytes, "
+                    f"received {len(value)}"
+                )
 
             output.extend(value)
 
@@ -44,19 +63,16 @@ class UMAPECompactSerializer:
 
     @classmethod
     def unpack(cls, message_name, payload):
+
         if message_name not in cls.SCHEMAS:
             raise ValueError(f"Unknown message: {message_name}")
 
         fields = cls.SCHEMAS[message_name]
+        lengths = cls.FIELD_LENGTHS[message_name]
 
-        expected_lengths = {
-            "M1": [33, 32, 32],
-            "M2": [33, 33, 32, 32],
-            "M3": [33, 32, 33],
-            "M4": [33, 33, 32],
-        }
-
-        expected_size = sum(expected_lengths[message_name]) + 8
+        expected_size = (
+            sum(lengths) + cls.TIMESTAMP_LENGTH
+        )
 
         if len(payload) != expected_size:
             raise ValueError(
@@ -67,14 +83,14 @@ class UMAPECompactSerializer:
         result = {}
         offset = 0
 
-        for field, length in zip(
-            fields, expected_lengths[message_name]
-        ):
+        for field, length in zip(fields, lengths):
+
             result[field] = payload[offset:offset + length]
             offset += length
 
         result["timestamp"] = struct.unpack(
-            "!d", payload[offset:offset + 8]
+            "!d",
+            payload[offset:offset + cls.TIMESTAMP_LENGTH]
         )[0]
 
         return result
