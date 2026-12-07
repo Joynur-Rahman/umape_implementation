@@ -1,0 +1,5 @@
+Message,Sender,Receiver,SizeBytes,Sent,Received,PayloadMatch,DelayMs
+M1,,,105,1,1,1,11.5165
+M2,,,138,1,1,1,4.8805
+M3,,,106,1,1,1,8.2345
+M4,,,106,1,1,1,1.2545

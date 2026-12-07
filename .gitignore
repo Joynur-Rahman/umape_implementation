@@ -54,3 +54,6 @@ dist/
 .env.local
 .env.*.local
 *.log
+
+# Generated simulation logs
+ns3_integration/results/repeated_runs/logs/

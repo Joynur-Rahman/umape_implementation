@@ -1,0 +1,37 @@
+{
+    "protocol": "UMAPE",
+    "integration_mode": "trace_driven",
+    "session_key_match": true,
+    "messages": {
+        "M1": {
+            "filename": "M1.bin",
+            "size_bytes": 105,
+            "sha256": "8c316c69c33649732f1148e38f9ea610c0fdd7c53e2379635a96aa53c3186086"
+        },
+        "M2": {
+            "filename": "M2.bin",
+            "size_bytes": 138,
+            "sha256": "efb472443e233b856e2b027f41517ccea55f28500751f5b153950f7ed86ec088"
+        },
+        "M3": {
+            "filename": "M3.bin",
+            "size_bytes": 106,
+            "sha256": "4dac6dd416539c66674e18fa5a7e6b37f01b132776ab3d3c86d2a07d6e0d017e"
+        },
+        "M4": {
+            "filename": "M4.bin",
+            "size_bytes": 106,
+            "sha256": "f935e1ff8af9a8fadda30b70d90bfe70419b188bba80421e02f132409528ab3e"
+        }
+    },
+    "crypto_timings_ms": {
+        "generate_M1": 0.08789999992586672,
+        "verify_vehicle_at_UAV": 5.895027999940794,
+        "generate_M2": 0.08759500269661658,
+        "verify_UAV_at_RSU": 0.07532100062235259,
+        "generate_M3": 13.061041001492413,
+        "generate_M4": 12.705662000371376,
+        "verify_M4_at_vehicle": 11.999493002804229
+    },
+    "total_crypto_computation_ms": 43.91204000785365
+}
