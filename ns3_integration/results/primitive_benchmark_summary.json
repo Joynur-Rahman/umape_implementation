@@ -1,0 +1,38 @@
+[
+    {
+        "operation": "Base-point scalar multiplication (kG)",
+        "number_of_runs": 5,
+        "iterations_per_run": 1000,
+        "average_mean_ms": 0.0378553402,
+        "std_dev_across_runs_ms": 0.005610144959781762,
+        "minimum_run_mean_ms": 0.033653436,
+        "maximum_run_mean_ms": 0.047288493
+    },
+    {
+        "operation": "Arbitrary-point scalar multiplication (kP)",
+        "number_of_runs": 5,
+        "iterations_per_run": 1000,
+        "average_mean_ms": 0.3792065356,
+        "std_dev_across_runs_ms": 0.009465508519206734,
+        "minimum_run_mean_ms": 0.36277027,
+        "maximum_run_mean_ms": 0.386884052
+    },
+    {
+        "operation": "ECC point addition (P + Q)",
+        "number_of_runs": 5,
+        "iterations_per_run": 1000,
+        "average_mean_ms": 0.0355606896,
+        "std_dev_across_runs_ms": 0.0019784277886721814,
+        "minimum_run_mean_ms": 0.033439602,
+        "maximum_run_mean_ms": 0.038031034
+    },
+    {
+        "operation": "SHA-256 hashing (UMAPE hash method)",
+        "number_of_runs": 5,
+        "iterations_per_run": 1000,
+        "average_mean_ms": 0.0008007872,
+        "std_dev_across_runs_ms": 0.0001560378026159046,
+        "minimum_run_mean_ms": 0.000687278,
+        "maximum_run_mean_ms": 0.001060645
+    }
+]

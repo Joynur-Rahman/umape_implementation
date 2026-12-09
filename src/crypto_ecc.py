@@ -20,6 +20,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.backends import default_backend
 import logging
+from fastecdsa.curve import P256
+from fastecdsa.point import Point
 
 logger = logging.getLogger(__name__)
 
@@ -171,83 +173,48 @@ class UMAPEECCCrypto:
     
     def scalar_mult_point(self, scalar: int, point: ECCPoint) -> ECCPoint:
         """
-        Compute R = scalar * P (scalar multiplication with arbitrary point).
-        
-        This computes: k*P where P is an arbitrary point and k is a scalar.
-        
-        Args:
-            scalar: Integer scalar in [1, order-1]
-            point: ECCPoint to multiply
-            
-        Returns:
-            ECCPoint representing scalar * point
-            
-        Raises:
-            ValueError: If scalar out of range or point invalid
+        Compute R = scalar * P using optimized fastecdsa arithmetic.
+        Returns the existing ECCPoint wrapper for compatibility.
         """
         if not (1 <= scalar < self.order):
             raise ValueError(f"Scalar {scalar} out of range")
-        
+
         if not isinstance(point, ECCPoint) or point.public_key is None:
             raise ValueError("Invalid point")
-        
+
         try:
-            # Get point coordinates
+            # Extract coordinates from cryptography ECCPoint
             point_numbers = point.public_key.public_numbers()
-            
-            # Scalar multiplication is equivalent to:
-            # Creating a private key with our scalar, then computing
-            # (our_scalar * their_point.x, our_scalar * their_point.y)
-            # via the ECDH operation or direct scalar mult
-            
-            # For now, use the cryptography library's support:
-            # We simulate this by using ECDH which is scalar mult on the curve
-            
-            # Note: cryptography library doesn't directly expose point arithmetic
-            # We need to implement this using the curve equation or use an alternative
-            
-            # For NIST P-256, we can use the shared secret generation
-            # but that's not ideal. Instead, we'll use a workaround:
-            
-            # Convert to affine coordinates and manually compute
-            x1 = point_numbers.x
-            y1 = point_numbers.y
-            
-            # Point doubling and addition algorithm (binary method)
-            result_x = None
-            result_y = None
-            
-            # Binary representation of scalar
-            for i in range(self.order.bit_length() - 1, -1, -1):
-                # Double
-                if result_x is not None:
-                    result_x, result_y = self._point_double(result_x, result_y)
-                
-                # Add if bit is 1
-                if (scalar >> i) & 1:
-                    if result_x is None:
-                        result_x, result_y = x1, y1
-                    else:
-                        result_x, result_y = self._point_add(
-                            result_x, result_y, x1, y1
-                        )
-            
-            if result_x is None:
-                # Result is point at infinity (shouldn't happen with valid scalar)
-                raise ValueError("Scalar multiplication resulted in point at infinity")
-            
-            # Convert back to public key
-            point_numbers_result = ec.EllipticCurvePublicNumbers(
-                result_x, result_y, self.curve
+
+            # Convert to fastecdsa P-256 point
+            fast_point = Point(
+                point_numbers.x,
+                point_numbers.y,
+                P256
             )
-            public_key_result = point_numbers_result.public_key(self.backend)
-            
+
+            # Optimized arbitrary-point scalar multiplication
+            result = scalar * fast_point
+
+            # Convert result to uncompressed SEC1 encoding
+            encoded_point = (
+                b"\x04"
+                + result.x.to_bytes(32, "big")
+                + result.y.to_bytes(32, "big")
+            )
+
+            # Reconstruct cryptography public key
+            public_key_result = ec.EllipticCurvePublicKey.from_encoded_point(
+                self.curve,
+                encoded_point
+            )
+
             return ECCPoint(public_key_result)
-            
+
         except Exception as e:
             logger.error(f"Point scalar multiplication failed: {e}")
             raise
-    
+
     def point_add(self, point1: ECCPoint, point2: ECCPoint) -> ECCPoint:
         """
         Compute R = P + Q (point addition).
