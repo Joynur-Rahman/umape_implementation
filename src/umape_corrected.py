@@ -390,8 +390,6 @@ class Vehicle:
             'AV2': self.AV2,
             'AV3': self.AV3,
             'timestamp': timestamp,
-            'vehicle_id': self.vehicle_id,
-            'uav_id': uav_id,
         }
         
         logger.info(f"  M1 created")
