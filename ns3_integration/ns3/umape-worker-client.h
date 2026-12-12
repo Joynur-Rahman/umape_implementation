@@ -6,11 +6,12 @@
 #include <stdexcept>
 #include <sstream>
 #include <cstdint>
-
+#include <cmath>
+#include <cctype>
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <unistd.h>
-
+#include <cstdlib>
 class UmapeWorkerClient
 {
 public:
@@ -252,7 +253,52 @@ public:
 
         return json.substr(pos + 1, end - pos - 1);
     }
+    static double GetJsonNumber(
+        const std::string& json,
+        const std::string& key)
+    {
+        std::string search = "\"" + key + "\"";
 
+        size_t pos = json.find(search);
+
+        if (pos == std::string::npos)
+            throw std::runtime_error(
+                "Missing JSON numeric field: " + key
+            );
+
+        pos = json.find(':', pos);
+
+        if (pos == std::string::npos)
+            throw std::runtime_error("Invalid JSON");
+
+        ++pos;
+
+        while (pos < json.size() &&
+               std::isspace(
+                   static_cast<unsigned char>(json[pos])))
+        {
+            ++pos;
+        }
+
+        char* end = nullptr;
+
+        double value = std::strtod(
+            json.c_str() + pos,
+            &end
+        );
+
+        if (end == json.c_str() + pos)
+            throw std::runtime_error(
+                "Invalid JSON number: " + key
+            );
+
+        if (!std::isfinite(value) || value < 0.0)
+            throw std::runtime_error(
+                "Invalid processing time: " + key
+            );
+
+        return value;
+    }
     static bool IsOk(const std::string& json)
     {
         return json.find("\"ok\": true") != std::string::npos

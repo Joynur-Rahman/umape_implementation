@@ -129,7 +129,8 @@ class UMAPEWorker:
                 "payload": self.encode_message("M1", m1),
                 "size": len(
                     UMAPECompactSerializer.pack("M1", m1)
-                )
+                ),
+                "processing_ms": elapsed,
             }
 
         if not self.initialized:
@@ -166,6 +167,11 @@ class UMAPEWorker:
             self.timings["generate_M2"] = elapsed
             self.messages["M2"] = m2
 
+            processing_ms = (
+                self.timings["verify_vehicle_at_UAV"]
+                + self.timings["generate_M2"]
+            )
+
             print("[WORKER] M1 verified by UAV; M2 generated.",
                   flush=True)
 
@@ -175,7 +181,8 @@ class UMAPEWorker:
                 "payload": self.encode_message("M2", m2),
                 "size": len(
                     UMAPECompactSerializer.pack("M2", m2)
-                )
+                ),
+                "processing_ms": processing_ms
             }
 
         # RSU receives M2 and authenticates the UAV.
@@ -198,6 +205,10 @@ class UMAPEWorker:
             )
 
             self.timings["generate_M3"] = elapsed
+            processing_ms = (
+                self.timings["verify_UAV_at_RSU"]
+                + self.timings["generate_M3"]
+            )
             self.messages["M2"] = m2
             self.messages["M3"] = m3
 
@@ -210,7 +221,8 @@ class UMAPEWorker:
                 "payload": self.encode_message("M3", m3),
                 "size": len(
                     UMAPECompactSerializer.pack("M3", m3)
-                )
+                ),
+                "processing_ms": processing_ms
             }
 
         # UAV receives M3 and computes its session key.
@@ -250,7 +262,8 @@ class UMAPEWorker:
                 "payload": self.encode_message("M4", m4),
                 "size": len(
                     UMAPECompactSerializer.pack("M4", m4)
-                )
+                ),
+                "processing_ms": elapsed
             }
 
         # Vehicle receives M4 and verifies the final authentication.
@@ -290,7 +303,8 @@ class UMAPEWorker:
                 "ok": True,
                 "authentication": "SUCCESS",
                 "session_key_match": True,
-                "timings_ms": self.timings
+                "timings_ms": self.timings,
+                "processing_ms": elapsed
             }
 
         raise ValueError(f"Unknown operation: {operation}")

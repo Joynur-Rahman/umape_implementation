@@ -4,7 +4,7 @@
 #include "ns3/wifi-module.h"
 #include "ns3/mobility-module.h"
 #include "ns3/olsr-helper.h"
-
+#include "ns3/ipv4-routing-helper.h"
 #include "umape-worker-client.h"
 
 #include <iostream>
@@ -19,7 +19,49 @@
 using namespace ns3;
 
 NS_LOG_COMPONENT_DEFINE("UMAPENetworkCoupled");
+static void
+PhyRxBeginTrace(
+    uint32_t nodeId,
+    Ptr<const Packet> packet,
+    RxPowerWattPerChannelBand rxPowersW)
+{
+    double rssiDbm = -1000.0;
 
+    if (!rxPowersW.empty())
+    {
+        rssiDbm = WToDbm(rxPowersW.begin()->second);
+    }
+
+    std::cout << "[PHY RX BEGIN]"
+              << " Time=" << Simulator::Now().GetSeconds()
+              << "s Node=" << nodeId
+              << " PacketSize=" << packet->GetSize()
+              << " RSSI=" << rssiDbm << " dBm"
+              << std::endl;
+}
+static void
+PhyRxEndTrace(uint32_t nodeId, Ptr<const Packet> packet)
+{
+    std::cout << "[PHY RX END]"
+              << " Time=" << Simulator::Now().GetSeconds()
+              << "s Node=" << nodeId
+              << " PacketSize=" << packet->GetSize()
+              << std::endl;
+}
+
+static void
+PhyRxDropTrace(
+    uint32_t nodeId,
+    Ptr<const Packet> packet,
+    WifiPhyRxfailureReason reason)
+{
+    std::cout << "[PHY RX DROP]"
+              << " Time=" << Simulator::Now().GetSeconds()
+              << "s Node=" << nodeId
+              << " PacketSize=" << packet->GetSize()
+              << " Reason=" << reason
+              << std::endl;
+}
 struct StageStats
 {
     std::string sender;
@@ -77,6 +119,15 @@ private:
 
     Time m_firstSend;
     Time m_lastReceive;
+    Time m_authStart;
+    Time m_authCompletion;
+    EventId m_authTimeoutEvent;
+    std::string m_authStatus = "NOT_STARTED";
+    double m_totalCryptoProcessingMs = 0.0;
+    double m_totalWorkerRoundTripMs = 0.0;
+
+    std::map<std::string, double> m_processingTimes;
+    std::map<std::string, double> m_workerRoundTripTimes;
 
     bool m_started = false;
     bool m_authenticated = false;
@@ -254,7 +305,26 @@ private:
         {
             std::cout << "\n========== STARTING UMAPE ==========\n";
 
+            // Authentication latency starts before M1 generation.
+            m_authStart = Simulator::Now();
+            m_authStatus = "IN_PROGRESS";
+
+            m_authTimeoutEvent = Simulator::Schedule(
+                Seconds(5.0),
+                &UMAPECoordinator::AuthenticationTimeout,
+                this
+            );
+
+            auto wallStart = std::chrono::steady_clock::now();
+
             std::string response = m_worker.Request("START");
+
+            auto wallEnd = std::chrono::steady_clock::now();
+
+            double workerMs =
+                std::chrono::duration<double, std::milli>(
+                    wallEnd - wallStart
+                ).count();
 
             CheckWorkerResponse(response);
 
@@ -264,13 +334,39 @@ private:
                 throw std::runtime_error("Expected M1 from worker");
             }
 
+            double cryptoMs =
+                UmapeWorkerClient::GetJsonNumber(
+                    response, "processing_ms"
+                );
+
             auto payload = UmapeWorkerClient::Base64Decode(
                 UmapeWorkerClient::GetJsonString(
                     response, "payload")
             );
 
-            SendMessage("M1", m_vehicleTx, payload);
+            m_processingTimes["START"] = cryptoMs;
+            m_workerRoundTripTimes["START"] = workerMs;
+
+             m_totalCryptoProcessingMs += cryptoMs;
+             m_totalWorkerRoundTripMs += workerMs;
+
+             std::cout
+                << "[LATENCY] M1 generation: "
+                << cryptoMs << " ms\n"
+                << "[TCP] START round trip: "
+                << workerMs << " ms\n";
+
             m_started = true;
+
+            // Simulate Vehicle processing before transmitting M1.
+            Simulator::Schedule(
+                MilliSeconds(cryptoMs),
+                &UMAPECoordinator::SendMessage,
+                this,
+                std::string("M1"),
+                m_vehicleTx,
+                payload
+            );
         }
         catch (const std::exception& e)
         {
@@ -291,7 +387,7 @@ private:
     void SendMessage(
         const std::string& name,
         Ptr<Socket> socket,
-        const std::vector<uint8_t>& payload)
+        std::vector<uint8_t> payload)
     {
         if (m_failed || m_authenticated)
             return;
@@ -301,12 +397,24 @@ private:
             payload.size()
         );
 
-        int result = socket->Send(packet);
 
-        if (result < 0)
-        {
-            throw std::runtime_error("UDP send failed for " + name);
-        }
+	int result = socket->Send(packet);
+
+	if (result < 0)
+	{
+	    std::cerr
+	        << "\n[UDP SEND ERROR]"
+	        << "\nMessage: " << name
+	        << "\nSocket errno: "
+	        << static_cast<int>(socket->GetErrno())
+	        << "\nSimulation time: "
+	        << Simulator::Now().GetSeconds()
+	        << " seconds\n";
+
+	    throw std::runtime_error(
+	        "UDP send failed for " + name
+	    );
+	}
 
         m_stats[name].sent = true;
         m_stats[name].size = payload.size();
@@ -423,7 +531,26 @@ private:
                     )
                 );
 
-            SendMessage(
+            double cryptoMs =
+                UmapeWorkerClient::GetJsonNumber(
+                    response, "processing_ms"
+                );
+
+            m_processingTimes[operation] = cryptoMs;
+            m_workerRoundTripTimes[operation] = processingMs;
+
+            m_totalCryptoProcessingMs += cryptoMs;
+            m_totalWorkerRoundTripMs += processingMs;
+
+            std::cout
+                << "[LATENCY] " << operation
+                << " cryptographic processing: "
+                << cryptoMs << " ms\n";
+
+            Simulator::Schedule(
+                MilliSeconds(cryptoMs),
+                &UMAPECoordinator::SendMessage,
+                this,
                 nextMessage,
                 nextSocket,
                 nextPayload
@@ -482,14 +609,10 @@ private:
 
             auto end = std::chrono::steady_clock::now();
 
-            double processingMs =
+            double workerMs =
                 std::chrono::duration<double, std::milli>(
                     end - start
                 ).count();
-
-            std::cout
-                << "[PYTHON] RECEIVE_M4 completed in "
-                << processingMs << " ms\n";
 
             CheckWorkerResponse(response);
 
@@ -513,27 +636,78 @@ private:
                 );
             }
 
-            m_authenticated = true;
+            double cryptoMs =
+                UmapeWorkerClient::GetJsonNumber(
+                    response, "processing_ms"
+                );
+
+            m_processingTimes["RECEIVE_M4"] = cryptoMs;
+            m_workerRoundTripTimes["RECEIVE_M4"] = workerMs;
+
+            m_totalCryptoProcessingMs += cryptoMs;
+            m_totalWorkerRoundTripMs += workerMs;
 
             std::cout
-                << "\n====================================\n"
-                << "AUTHENTICATION SUCCESS\n"
-                << "SESSION KEY AGREEMENT VERIFIED\n"
-                << "====================================\n";
+                << "[LATENCY] Vehicle M4 verification: "
+                << cryptoMs << " ms\n"
+                << "[TCP] RECEIVE_M4 round trip: "
+                << workerMs << " ms\n";
+
+            // Authentication completes only after vehicle processing.
+            Simulator::Schedule(
+                MilliSeconds(cryptoMs),
+                &UMAPECoordinator::FinalizeAuthentication,
+                this
+            );
         }
         catch (const std::exception& e)
         {
             Fail(e.what());
         }
     }
+    void AuthenticationTimeout()
+    {
+        if (m_failed || m_authenticated)
+            return;
 
+        m_failed = true;
+        m_authStatus = "TIMEOUT";
+
+        std::cerr
+            << "\n[AUTHENTICATION TIMEOUT] "
+            << "Authentication did not complete within 5 seconds.\n";
+    }
+    void FinalizeAuthentication()
+    {
+        if (m_failed || m_authenticated)
+            return;
+
+        m_authCompletion = Simulator::Now();
+        m_authenticated = true;
+        m_authStatus = "SUCCESS";
+        m_authTimeoutEvent.Cancel();
+        double authLatencyMs =
+            (m_authCompletion - m_authStart).GetSeconds()
+            * 1000.0;
+
+        std::cout
+            << "\n====================================\n"
+            << "AUTHENTICATION SUCCESS\n"
+            << "SESSION KEY AGREEMENT VERIFIED\n"
+            << "====================================\n";
+
+        std::cout
+            << "[LATENCY] End-to-end authentication latency: "
+            << authLatencyMs << " ms\n";
+    }
     void Fail(const std::string& reason)
     {
         if (m_failed || m_authenticated)
             return;
 
         m_failed = true;
-
+        m_authStatus = "FAILED";
+        m_authTimeoutEvent.Cancel();
         std::cerr
             << "\n[AUTHENTICATION FAILED] "
             << reason << "\n";
@@ -610,13 +784,38 @@ public:
             << "\nMessages received: " << rx
             << "\nPDR: " << pdr << "%"
             << "\nAverage network delay: " << avgDelay << " ms"
+            << "\nAuthentication status: " << m_authStatus
             << "\nAuthentication success: "
             << (m_authenticated ? "YES" : "NO")
             << "\nSession key agreement: "
             << (m_authenticated ? "YES" : "NO")
             << "\nApplication payload throughput: "
             << throughput << " Mbps\n";
+        double authLatencyMs = m_authenticated
+            ? (m_authCompletion - m_authStart).GetSeconds() * 1000.0
+            : 0.0;
 
+        std::cout
+            << "\n========== CRYPTOGRAPHIC PROCESSING ==========\n";
+
+        for (const auto& item : m_processingTimes)
+        {
+            std::cout
+                << item.first << ": "
+                << item.second << " ms\n";
+        }
+
+        std::cout
+            << "Total cryptographic processing: "
+            << m_totalCryptoProcessingMs << " ms\n"
+
+            << "\n========== PYTHON WORKER TIMING ==========\n"
+            << "Total TCP worker round-trip: "
+            << m_totalWorkerRoundTripMs << " ms\n"
+
+            << "\n========== AUTHENTICATION TIMING ==========\n"
+            << "End-to-end authentication latency: "
+            << authLatencyMs << " ms\n";
         csv.close();
 
         std::cout << "\nCSV saved: " << resultFile << "\n";
@@ -660,18 +859,43 @@ int main(int argc, char* argv[])
     channel.AddPropagationLoss(
         "ns3::RangePropagationLossModel",
         "MaxRange",
-        DoubleValue(60.0)
+        DoubleValue(70.0)
     );
 
     YansWifiPhyHelper phy;
     phy.SetChannel(channel.Create());
+
+    phy.SetPreambleDetectionModel(
+        "ns3::ThresholdPreambleDetectionModel",
+        "Threshold", DoubleValue(4.0),
+        "MinimumRssi", DoubleValue(-86.0)
+    );
 
     WifiMacHelper mac;
     mac.SetType("ns3::AdhocWifiMac");
 
     NetDeviceContainer devices =
         wifi.Install(phy, mac, nodes);
+    for (uint32_t i = 0; i < devices.GetN(); ++i)
+    {
+        Ptr<WifiNetDevice> wifiDevice =
+            DynamicCast<WifiNetDevice>(devices.Get(i));
 
+        Ptr<WifiPhy> wifiPhy = wifiDevice->GetPhy();
+
+        wifiPhy->TraceConnectWithoutContext(
+            "PhyRxBegin",
+            MakeBoundCallback(&PhyRxBeginTrace, i));
+
+        wifiPhy->TraceConnectWithoutContext(
+            "PhyRxEnd",
+            MakeBoundCallback(&PhyRxEndTrace, i));
+
+        wifiPhy->TraceConnectWithoutContext(
+            "PhyRxDrop",
+            MakeBoundCallback(&PhyRxDropTrace, i));
+    }
+    phy.EnablePcap("/tmp/umape-55m", devices, true);
     MobilityHelper mobility;
 
     Ptr<ListPositionAllocator> positions =
@@ -697,7 +921,16 @@ int main(int argc, char* argv[])
     InternetStackHelper internet;
     internet.SetRoutingHelper(list);
     internet.Install(nodes);
+    AsciiTraceHelper routingTrace;
+    Ptr<OutputStreamWrapper> routingStream =
+        routingTrace.CreateFileStream(
+            "/tmp/umape-routing-table.txt"
+        );
 
+    Ipv4RoutingHelper::PrintRoutingTableAllAt(
+        Seconds(15.0),
+        routingStream
+    );
     Ipv4AddressHelper address;
 
     address.SetBase(
